@@ -1,0 +1,152 @@
+name: Tests
+
+on:
+  pull_request:
+    paths-ignore:
+      - "README.md"
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "README.md"
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go mod download
+      - name: Fail if go.mod or go.sum need tidying
+        run: |
+          go mod tidy -diff
+          go -C tools mod tidy -diff
+      - run: go build -v ./...
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+      - name: Check for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  generate:
+    name: Generated docs are current
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+      - run: go generate ./...
+      - name: Fail if go generate changed anything
+        run: |
+          git diff --compact-summary --exit-code || \
+            (echo; echo "Unexpected difference after go generate. Run 'make generate' and commit."; exit 1)
+
+  test:
+    name: Unit tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+      - run: go test -v -race -cover -timeout=300s ./...
+
+  acceptance:
+    name: Acceptance (${{ matrix.cli }} ${{ matrix.version }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: acceptance-${{ matrix.cli }}-${{ matrix.version }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cli: terraform
+            version: "1.5.*"
+          - cli: terraform
+            version: "1.14.*"
+          - cli: terraform
+            version: "1.17.*"
+          - cli: opentofu
+            version: "1.9.*"
+          - cli: opentofu
+            version: "1.13.*"
+    steps:
+      - name: Check acceptance secrets
+        id: secrets
+        env:
+          HAS_SECRETS: ${{ secrets.KEEPERHUB_API_KEY != '' && secrets.KEEPERHUB_HOST != '' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$HAS_SECRETS" = "true" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = "schedule" ]; then
+            echo "::error::KEEPERHUB_API_KEY or KEEPERHUB_HOST is not set; the nightly acceptance run cannot start."
+            exit 1
+          else
+            echo "::notice::KEEPERHUB_API_KEY or KEEPERHUB_HOST is not set; skipping acceptance tests."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.secrets.outputs.present == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.secrets.outputs.present == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - if: steps.secrets.outputs.present == 'true' && matrix.cli == 'terraform'
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ matrix.version }}
+          terraform_wrapper: false
+      - if: steps.secrets.outputs.present == 'true' && matrix.cli == 'opentofu'
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ matrix.version }}
+          tofu_wrapper: false
+          provider_acceptance_tests: true
+      - if: steps.secrets.outputs.present == 'true'
+        run: go test -v -cover -timeout=20m -run '^TestAcc' ./...
+        env:
+          TF_ACC: "1"
+          KEEPERHUB_API_KEY: ${{ secrets.KEEPERHUB_API_KEY }}
+          KEEPERHUB_HOST: ${{ secrets.KEEPERHUB_HOST }}
+          KEEPERHUB_CF_ACCESS_CLIENT_ID: ${{ secrets.KEEPERHUB_CF_ACCESS_CLIENT_ID }}
+          KEEPERHUB_CF_ACCESS_CLIENT_SECRET: ${{ secrets.KEEPERHUB_CF_ACCESS_CLIENT_SECRET }}

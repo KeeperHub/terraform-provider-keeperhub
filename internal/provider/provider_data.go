@@ -79,7 +79,8 @@ func describeAPIError(e *keeperhub.APIError, notFound string) string {
 	case http.StatusNotFound:
 		lead = notFound
 	case http.StatusConflict, http.StatusPreconditionFailed:
-		lead = "The object changed on KeeperHub since Terraform last read it. Refresh and try again."
+		lead = "The object changed on KeeperHub, outside Terraform, after Terraform last read it, so " +
+			"KeeperHub refused this change. Refresh and plan again."
 	default:
 		lead = "KeeperHub returned an error."
 	}

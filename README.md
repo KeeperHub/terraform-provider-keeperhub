@@ -3,8 +3,8 @@
 The KeeperHub provider lets Terraform and OpenTofu manage [KeeperHub](https://keeperhub.com),
 the Web3 workflow automation platform, through its REST API.
 
-This release ships the provider configuration and the `keeperhub_chains` data source. Workflow
-resources build on it.
+It manages projects, tags and the failure alert settings of workflows, and looks up chains,
+projects, tags, integrations and action schemas.
 
 ## Usage
 
@@ -76,7 +76,7 @@ file rather than a `replace` directive.
 
 ### Tests
 
-`make test` needs a Terraform binary on `PATH`. The data source tests run real Terraform plans
+`make test` needs a Terraform binary on `PATH`. The resource and data source tests run real Terraform plans
 against an `httptest` server, so they need no KeeperHub account.
 
 Acceptance tests run only with `TF_ACC=1` and talk to a real server:
@@ -89,6 +89,12 @@ export KEEPERHUB_CF_ACCESS_CLIENT_ID=...
 export KEEPERHUB_CF_ACCESS_CLIENT_SECRET=...
 make testacc
 ```
+
+Projects and tags the acceptance tests create are named with a `tfacc-` prefix and destroyed at the
+end. The failure alert test needs an existing workflow on that server, named by
+`KEEPERHUB_ACC_WORKFLOW_ID`, and an API key with owner or admin rights; it changes that
+workflow's failure alert settings and resets them to follow the organization when it finishes.
+Without the variable it is skipped.
 
 To run them with OpenTofu, set `TF_ACC_TERRAFORM_PATH` to the `tofu` binary and
 `TF_ACC_PROVIDER_HOST=registry.opentofu.org`.

@@ -9,7 +9,7 @@ require (
 	github.com/hashicorp/terraform-plugin-go v0.31.0
 	github.com/hashicorp/terraform-plugin-log v0.11.0
 	github.com/hashicorp/terraform-plugin-testing v1.16.0
-	github.com/keeperhub/keeperhub-go v0.0.0-20261202182900-f5761f522015
+	github.com/keeperhub/keeperhub-go v0.1.0
 )
 
 require github.com/kr/text v0.2.0 // indirect

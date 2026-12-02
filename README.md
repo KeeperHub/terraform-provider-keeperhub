@@ -70,10 +70,9 @@ make generate   # format examples and regenerate docs/
 ### API client
 
 The provider has no HTTP code of its own. It uses the KeeperHub Go SDK,
-`github.com/keeperhub/keeperhub-go`, for requests, retries, redirect handling and errors. Until the
-SDK has a tagged release, `go.mod` pins it to a commit (a Go pseudo-version). Move it to a tagged
-SDK version before any provider release. To work against a local SDK checkout, use an uncommitted
-`go.work` file rather than a `replace` directive.
+`github.com/keeperhub/keeperhub-go`, for requests, retries, redirect handling and errors. `go.mod`
+requires a tagged SDK release. To work against a local SDK checkout, use an uncommitted `go.work`
+file rather than a `replace` directive.
 
 ### Tests
 

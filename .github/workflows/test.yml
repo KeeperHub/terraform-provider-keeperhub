@@ -40,6 +40,9 @@ jobs:
         with:
           version: v2.15.0
       - name: Check for known vulnerabilities
+        # setup-go pins GOTOOLCHAIN=local; govulncheck itself needs a newer Go than go.mod.
+        env:
+          GOTOOLCHAIN: auto
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   generate:

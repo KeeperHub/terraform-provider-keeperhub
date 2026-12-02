@@ -1,0 +1,105 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }} A workflow kept in Terraform is planned, diffed and applied like
+any other resource, and changes made in the KeeperHub editor show up as drift.
+
+## Example Usage
+
+{{ tffile "examples/resources/keeperhub_workflow/resource.tf" }}
+
+The `workflow.json` file next to it holds a schedule trigger, a balance check and a condition:
+
+{{ codefile "json" "examples/resources/keeperhub_workflow/workflow.json" }}
+
+## The definition
+
+`definition` takes the workflow graph as a JSON object. Only its `nodes` and `edges` arrays are
+used, so a file exported from the workflow editor can be passed with `file()` as it is: any other
+top-level field in it, such as a name, is ignored. Set the name and the other settings with the
+resource's own arguments.
+
+Two definitions are the same when their nodes have the same `id`, `type` and `data` (apart from
+`data.status`) and their edges have the same `id`, `source`, `target`, `sourceHandle`,
+`targetHandle` and `data`. Key order, whitespace, node positions, the last run status and other
+editor-only keys never cause a difference, so moving nodes around in the editor or reformatting
+the file leaves the plan empty.
+
+Each plan sends the definition to KeeperHub to be checked without saving it. When the plan
+creates or changes the workflow, a value KeeperHub would rewrite or refuse fails the plan with an
+error on `definition` that names the JSON path, the reason and the expected value. When the plan
+leaves the workflow as it is, the same findings are warnings: the stored workflow keeps running,
+and the next change to it fails until the definition is fixed. Deprecated actions are always
+reported as warnings. A number too large for KeeperHub to store, such as `1e400`, is refused
+before anything is sent.
+
+Nodes that use an integration, such as a wallet or a messaging service, reference it by its ID in
+the node's configuration (`integrationId`). Credentials stay in KeeperHub and never belong in the
+definition. An exported workflow that already uses the integration shows its ID.
+
+## Drift
+
+Every refresh reads the workflow by its ID. A change made outside Terraform, in the editor or
+through the API, shows up in the next plan as a difference on the attributes it touched, and
+`terraform apply` puts the configured values back. A key renamed in the editor shows up as a
+change on `key`, which is renamed back in place.
+
+A workflow deleted outside Terraform is removed from state, and the next plan creates it again.
+
+## Changes between plan and apply
+
+Terraform sends the version it last read (`etag`) with every write. When someone changes the
+workflow after Terraform refreshed it and before the apply writes, KeeperHub refuses the write and
+nothing is overwritten. The apply fails with a message that the workflow was changed outside
+Terraform since the last refresh. Run `terraform plan` again to see the change, then apply.
+
+## Workflows turned on and off in the editor
+
+When people turn workflows on and off in the editor and Terraform should not undo it, ignore
+`enabled`:
+
+```terraform
+resource "keeperhub_workflow" "low_balance" {
+  key        = "treasury/low-balance-alert"
+  name       = "Low balance alert"
+  definition = file("${path.module}/workflow.json")
+
+  lifecycle {
+    ignore_changes = [enabled]
+  }
+}
+```
+
+Every write replaces the whole workflow, so an ignored `enabled` is sent with the value Terraform
+last read.
+
+## Creating and deleting
+
+Creating a workflow never takes over an existing one: when a workflow already holds the key, the
+apply fails and asks you to import it. Changing `key` renames the workflow in place and keeps its
+ID and run history.
+
+Destroying a workflow deletes it and keeps its run history. Set `purge_history_on_destroy = true`
+to delete the history too.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import a workflow by its key. In Terraform v1.5.0 and later, use an
+[`import` block](https://developer.hashicorp.com/terraform/language/import):
+
+{{ tffile "examples/resources/keeperhub_workflow/import-by-string-id.tf" }}
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import)
+also works:
+
+{{ codefile "shell" "examples/resources/keeperhub_workflow/import.sh" }}
+
+An imported workflow starts with `purge_history_on_destroy` set to false.

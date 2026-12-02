@@ -163,12 +163,15 @@ func (p *keeperhubProvider) Configure(ctx context.Context, req provider.Configur
 }
 
 func (p *keeperhubProvider) Resources(_ context.Context) []func() resource.Resource {
-	return nil
+	return []func() resource.Resource{
+		NewWorkflowResource,
+	}
 }
 
 func (p *keeperhubProvider) DataSources(_ context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewChainsDataSource,
+		NewWorkflowDataSource,
 	}
 }
 

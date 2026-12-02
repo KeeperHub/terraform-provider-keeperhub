@@ -18,6 +18,8 @@ type providerData struct {
 	ReadTimeout time.Duration
 	// WriteTimeout bounds one create, update or delete.
 	WriteTimeout time.Duration
+
+	workflowKeys capabilityCheck
 }
 
 // providerDataFrom extracts the providerData given to a resource or data source Configure.

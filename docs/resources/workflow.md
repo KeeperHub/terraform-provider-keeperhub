@@ -1,0 +1,212 @@
+---
+page_title: "keeperhub_workflow Resource - keeperhub"
+subcategory: ""
+description: |-
+  Manages a KeeperHub workflow, identified by its key.
+---
+
+# keeperhub_workflow (Resource)
+
+Manages a KeeperHub workflow, identified by its key. A workflow kept in Terraform is planned, diffed and applied like
+any other resource, and changes made in the KeeperHub editor show up as drift.
+
+## Example Usage
+
+```terraform
+resource "keeperhub_workflow" "low_balance" {
+  key         = "treasury/low-balance-alert"
+  name        = "Low balance alert"
+  description = "Checks the treasury wallet every hour."
+  enabled     = true
+
+  # A file exported from the workflow editor works as is.
+  definition = file("${path.module}/workflow.json")
+}
+```
+
+The `workflow.json` file next to it holds a schedule trigger, a balance check and a condition:
+
+```json
+{
+  "nodes": [
+    {
+      "id": "trigger-1",
+      "type": "trigger",
+      "position": { "x": 100, "y": 100 },
+      "data": {
+        "type": "trigger",
+        "label": "Every hour",
+        "config": {
+          "triggerType": "Schedule",
+          "scheduleCron": "0 * * * *",
+          "scheduleTimezone": "UTC"
+        }
+      }
+    },
+    {
+      "id": "balance-1",
+      "type": "action",
+      "position": { "x": 100, "y": 250 },
+      "data": {
+        "type": "action",
+        "label": "Check balance",
+        "config": {
+          "actionType": "web3/check-balance",
+          "network": "1",
+          "address": "0x000000000000000000000000000000000000dEaD"
+        }
+      }
+    },
+    {
+      "id": "condition-1",
+      "type": "action",
+      "position": { "x": 100, "y": 400 },
+      "data": {
+        "type": "action",
+        "label": "Balance is low",
+        "config": {
+          "actionType": "Condition",
+          "condition": "{{@balance-1:Check balance.balance}} < 1",
+          "conditionConfig": {
+            "group": {
+              "id": "group-1",
+              "logic": "AND",
+              "rules": [
+                {
+                  "id": "rule-1",
+                  "leftOperand": "{{@balance-1:Check balance.balance}}",
+                  "operator": "<",
+                  "rightOperand": "1"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "edges": [
+    { "id": "edge-1", "source": "trigger-1", "target": "balance-1" },
+    { "id": "edge-2", "source": "balance-1", "target": "condition-1" }
+  ]
+}
+```
+
+## The definition
+
+`definition` takes the workflow graph as a JSON object. Only its `nodes` and `edges` arrays are
+used, so a file exported from the workflow editor can be passed with `file()` as it is: any other
+top-level field in it, such as a name, is ignored. Set the name and the other settings with the
+resource's own arguments.
+
+Two definitions are the same when their nodes have the same `id`, `type` and `data` (apart from
+`data.status`) and their edges have the same `id`, `source`, `target`, `sourceHandle`,
+`targetHandle` and `data`. Key order, whitespace, node positions, the last run status and other
+editor-only keys never cause a difference, so moving nodes around in the editor or reformatting
+the file leaves the plan empty.
+
+Each plan sends the definition to KeeperHub to be checked without saving it. When the plan
+creates or changes the workflow, a value KeeperHub would rewrite or refuse fails the plan with an
+error on `definition` that names the JSON path, the reason and the expected value. When the plan
+leaves the workflow as it is, the same findings are warnings: the stored workflow keeps running,
+and the next change to it fails until the definition is fixed. Deprecated actions are always
+reported as warnings. A number too large for KeeperHub to store, such as `1e400`, is refused
+before anything is sent.
+
+Nodes that use an integration, such as a wallet or a messaging service, reference it by its ID in
+the node's configuration (`integrationId`). Credentials stay in KeeperHub and never belong in the
+definition. An exported workflow that already uses the integration shows its ID.
+
+## Drift
+
+Every refresh reads the workflow by its ID. A change made outside Terraform, in the editor or
+through the API, shows up in the next plan as a difference on the attributes it touched, and
+`terraform apply` puts the configured values back. A key renamed in the editor shows up as a
+change on `key`, which is renamed back in place.
+
+A workflow deleted outside Terraform is removed from state, and the next plan creates it again.
+
+## Changes between plan and apply
+
+Terraform sends the version it last read (`etag`) with every write. When someone changes the
+workflow after Terraform refreshed it and before the apply writes, KeeperHub refuses the write and
+nothing is overwritten. The apply fails with a message that the workflow was changed outside
+Terraform since the last refresh. Run `terraform plan` again to see the change, then apply.
+
+## Workflows turned on and off in the editor
+
+When people turn workflows on and off in the editor and Terraform should not undo it, ignore
+`enabled`:
+
+```terraform
+resource "keeperhub_workflow" "low_balance" {
+  key        = "treasury/low-balance-alert"
+  name       = "Low balance alert"
+  definition = file("${path.module}/workflow.json")
+
+  lifecycle {
+    ignore_changes = [enabled]
+  }
+}
+```
+
+Every write replaces the whole workflow, so an ignored `enabled` is sent with the value Terraform
+last read.
+
+## Creating and deleting
+
+Creating a workflow never takes over an existing one: when a workflow already holds the key, the
+apply fails and asks you to import it. Changing `key` renames the workflow in place and keeps its
+ID and run history.
+
+Destroying a workflow deletes it and keeps its run history. Set `purge_history_on_destroy = true`
+to delete the history too.
+
+<!-- schema generated by tfplugindocs -->
+## Schema
+
+### Required
+
+- `definition` (String) The workflow graph as JSON: an object with `nodes` and `edges` arrays. An editor export works as is: other top-level fields are ignored, and node positions, `data.status` and other editor-only keys never cause a difference. Integrations are referenced by ID inside node configuration; credentials never belong here.
+- `key` (String) Stable name of the workflow, unique among the organization's workflows, such as `payments/settle-invoices`. Use 1 to 128 of a-z, 0-9, `.`, `_`, `/` and `-`, starting with a letter or digit; no segment between slashes may be empty, `.` or `..`. Changing it renames the workflow in place.
+- `name` (String) Display name of the workflow.
+
+### Optional
+
+- `description` (String) Description of the workflow.
+- `enabled` (Boolean) Whether the workflow runs on its trigger. Defaults to false.
+- `project_id` (String) ID of the project the workflow belongs to. Leave it unset for no project.
+- `purge_history_on_destroy` (Boolean) Whether destroying the workflow also deletes its run history. Defaults to false, which keeps the history.
+- `tag_id` (String) ID of the tag on the workflow. Leave it unset for no tag.
+
+### Read-Only
+
+- `content_hash` (String) Server-side hash of the workflow definition.
+- `created_at` (String) When the workflow was created, in RFC 3339 format.
+- `disabled_reason` (String) Why the server turned the workflow off, such as `failure_alert`, or null.
+- `etag` (String) Version of the workflow on the server. Sent as If-Match with every write, so a change made outside Terraform is never overwritten.
+- `id` (String) KeeperHub identifier of the workflow.
+- `updated_at` (String) When the workflow was last changed, in RFC 3339 format.
+- `workflow_type` (String) Kind of workflow, derived by the server from its trigger.
+
+## Import
+
+Import a workflow by its key. In Terraform v1.5.0 and later, use an
+[`import` block](https://developer.hashicorp.com/terraform/language/import):
+
+```terraform
+import {
+  to = keeperhub_workflow.low_balance
+  id = "treasury/low-balance-alert"
+}
+```
+
+The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import)
+also works:
+
+```shell
+# Import a workflow by its key.
+terraform import keeperhub_workflow.low_balance treasury/low-balance-alert
+```
+
+An imported workflow starts with `purge_history_on_destroy` set to false.

@@ -1,0 +1,435 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"github.com/keeperhub/keeperhub-go"
+)
+
+const (
+	// orgFailureAlertImportID is the id every import of the singleton settings uses.
+	orgFailureAlertImportID = "organization"
+
+	orgFailureAlertNotFound = "Failure alerts are not available to this organization."
+
+	// KeeperHub's defaults, which leaving a setting out and destroying the resource restore.
+	orgAlertDefaultThreshold = 3
+	orgAlertDefaultTimeLimit = 360
+)
+
+var (
+	_ resource.Resource                   = (*orgFailureAlertResource)(nil)
+	_ resource.ResourceWithConfigure      = (*orgFailureAlertResource)(nil)
+	_ resource.ResourceWithImportState    = (*orgFailureAlertResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*orgFailureAlertResource)(nil)
+)
+
+type orgFailureAlertResource struct {
+	data *providerData
+}
+
+type orgFailureAlertModel struct {
+	ID               types.String `tfsdk:"id"`
+	OrganizationID   types.String `tfsdk:"organization_id"`
+	Threshold        types.Int64  `tfsdk:"threshold"`
+	TimeLimitMinutes types.Int64  `tfsdk:"time_limit_minutes"`
+	RemindDaily      types.Bool   `tfsdk:"remind_daily"`
+	NotifyRecovery   types.Bool   `tfsdk:"notify_recovery"`
+	RecipientUserIDs types.Set    `tfsdk:"recipient_user_ids"`
+	Channels         types.Set    `tfsdk:"channels"`
+	Version          types.Int64  `tfsdk:"version"`
+}
+
+// NewOrgFailureAlertResource returns the keeperhub_org_failure_alert resource.
+func NewOrgFailureAlertResource() resource.Resource {
+	return &orgFailureAlertResource{}
+}
+
+func (r *orgFailureAlertResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_org_failure_alert"
+}
+
+func (r *orgFailureAlertResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Description: "Manages the failure alert settings of the organization of the API key: when " +
+			"KeeperHub tells people that a workflow which runs on its own keeps failing, and whom it " +
+			"tells. Every workflow follows these settings unless keeperhub_workflow_failure_alert " +
+			"overrides them. Changing them needs owner or admin rights in the organization.\n\n" +
+			"The organization has one set of settings, so declare this resource once. Every setting " +
+			"left out takes KeeperHub's default, and creating the resource replaces whatever settings " +
+			"the organization already has. Destroying it restores the defaults: 3 failed runs in a " +
+			"row, a 6 hour time limit, a daily reminder, a notice on recovery, email to the owners " +
+			"and no chat or PagerDuty channels. Failure alerts cannot be turned off.\n\n" +
+			"KeeperHub has no endpoint that names the organization of an API key, so the provider " +
+			"reads it from the first project, tag or workflow the key can see. An organization with " +
+			"none of them cannot be managed until one exists.\n\n" +
+			"Every change sends the version Terraform last read, so a change made in the app after that " +
+			"read is never overwritten: the apply fails, and a refresh and new plan pick it up.",
+		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{
+				Description:   "Same as organization_id.",
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"organization_id": schema.StringAttribute{
+				Description:   "Organization the settings belong to: the organization of the API key.",
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"threshold": schema.Int64Attribute{
+				Description: "Failed runs in a row before an alert, from 1 to 20. Defaults to 3.",
+				Optional:    true,
+				Computed:    true,
+				Default:     int64default.StaticInt64(orgAlertDefaultThreshold),
+				Validators:  []validator.Int64{int64validator.Between(1, 20)},
+			},
+			"time_limit_minutes": schema.Int64Attribute{
+				Description: "Also alert once a workflow has been failing this long: 60, 360 or 1440 " +
+					"minutes, or 0 for no time limit. Defaults to 360.",
+				Optional:   true,
+				Computed:   true,
+				Default:    int64default.StaticInt64(orgAlertDefaultTimeLimit),
+				Validators: []validator.Int64{int64validator.OneOf(0, 60, 360, 1440)},
+			},
+			"remind_daily": schema.BoolAttribute{
+				Description: "Send a daily reminder while a workflow keeps failing. Defaults to true.",
+				Optional:    true,
+				Computed:    true,
+				Default:     booldefault.StaticBool(true),
+			},
+			"notify_recovery": schema.BoolAttribute{
+				Description: "Send a notice when a failing workflow succeeds again. Defaults to true.",
+				Optional:    true,
+				Computed:    true,
+				Default:     booldefault.StaticBool(true),
+			},
+			"recipient_user_ids": schema.SetAttribute{
+				Description: "User ids of the organization members to email. The list must include an " +
+					"owner or admin who can receive email. Leave it out to email the owners, which " +
+					"keeps following a change of owners.",
+				ElementType: types.StringType,
+				Optional:    true,
+				Validators: []validator.Set{
+					setvalidator.SizeAtLeast(1),
+					setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1)),
+				},
+			},
+			"channels": schema.SetNestedAttribute{
+				Description: "Chat and PagerDuty destinations that receive the alerts, up to 20, as well " +
+					"as email. Leave it out for email only. KeeperHub checks each new destination when " +
+					"it is saved and refuses one that cannot receive alerts.",
+				Optional: true,
+				Validators: []validator.Set{
+					setvalidator.SizeBetween(1, failureAlertMaxChannels),
+				},
+				NestedObject: failureAlertChannelObject(),
+			},
+			"version": schema.Int64Attribute{
+				Description: "Version of the settings on KeeperHub, which every change sends back so " +
+					"that it cannot overwrite a newer change.",
+				Computed: true,
+			},
+		},
+	}
+}
+
+func (r *orgFailureAlertResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	validateFailureAlertChannels(ctx, req.Config, &resp.Diagnostics)
+}
+
+func (r *orgFailureAlertResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.data = providerDataFrom(req.ProviderData, &resp.Diagnostics)
+}
+
+func (r *orgFailureAlertResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	if r.data == nil {
+		addNotConfiguredError(&resp.Diagnostics)
+		return
+	}
+	var plan orgFailureAlertModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, r.data.WriteTimeout)
+	defer cancel()
+
+	orgID := r.organizationID(ctx, &resp.Diagnostics)
+	if orgID == "" {
+		return
+	}
+	current, err := r.data.Client.GetOrgFailureAlerts(ctx, orgID)
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Unable to read KeeperHub organization failure alert settings", err, orgFailureAlertNotFound)
+		return
+	}
+	r.save(ctx, orgID, plan, current.Version, current, &resp.State, &resp.Diagnostics)
+}
+
+func (r *orgFailureAlertResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.data == nil {
+		addNotConfiguredError(&resp.Diagnostics)
+		return
+	}
+	var state orgFailureAlertModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, r.data.ReadTimeout)
+	defer cancel()
+
+	// An import knows only the fixed id, so the organization is looked up.
+	orgID := state.OrganizationID.ValueString()
+	if orgID == "" {
+		if orgID = r.organizationID(ctx, &resp.Diagnostics); orgID == "" {
+			return
+		}
+	}
+	current, err := r.data.Client.GetOrgFailureAlerts(ctx, orgID)
+	if keeperhub.IsNotFound(err) {
+		removeDeleted(ctx, resp, "organization", orgID, "its failure alert settings were")
+		return
+	}
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Unable to read KeeperHub organization failure alert settings", err, "")
+		return
+	}
+
+	got, diags := orgFailureAlertModelFrom(ctx, orgID, current, state.RecipientUserIDs.IsNull())
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &got)...)
+}
+
+func (r *orgFailureAlertResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	if r.data == nil {
+		addNotConfiguredError(&resp.Diagnostics)
+		return
+	}
+	var plan, state orgFailureAlertModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, r.data.WriteTimeout)
+	defer cancel()
+
+	// Read for the owners and the channel ids only; the version stays the one in state.
+	orgID := state.OrganizationID.ValueString()
+	current, err := r.data.Client.GetOrgFailureAlerts(ctx, orgID)
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Unable to read KeeperHub organization failure alert settings", err, orgFailureAlertNotFound)
+		return
+	}
+	r.save(ctx, orgID, plan, int(state.Version.ValueInt64()), current, &resp.State, &resp.Diagnostics)
+}
+
+func (r *orgFailureAlertResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	if r.data == nil {
+		addNotConfiguredError(&resp.Diagnostics)
+		return
+	}
+	var state orgFailureAlertModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, r.data.WriteTimeout)
+	defer cancel()
+
+	orgID := state.OrganizationID.ValueString()
+	current, err := r.data.Client.GetOrgFailureAlerts(ctx, orgID)
+	if keeperhub.IsNotFound(err) {
+		return
+	}
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Unable to read KeeperHub organization failure alert settings", err, "")
+		return
+	}
+
+	defaults := orgFailureAlertModel{
+		Threshold:        types.Int64Value(orgAlertDefaultThreshold),
+		TimeLimitMinutes: types.Int64Value(orgAlertDefaultTimeLimit),
+		RemindDaily:      types.BoolValue(true),
+		NotifyRecovery:   types.BoolValue(true),
+		RecipientUserIDs: types.SetNull(types.StringType),
+		Channels:         types.SetNull(failureAlertChannelType),
+	}
+	in, diags := defaults.input(ctx, int(state.Version.ValueInt64()), current)
+	resp.Diagnostics.Append(diags...)
+	if _, err := r.data.Client.UpdateOrgFailureAlerts(ctx, orgID, in); err != nil && !keeperhub.IsNotFound(err) {
+		addAPIError(&resp.Diagnostics, "Unable to reset KeeperHub organization failure alert settings", err, "")
+	}
+}
+
+func (r *orgFailureAlertResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	if req.ID != orgFailureAlertImportID {
+		resp.Diagnostics.AddError("Unexpected import id", fmt.Sprintf(
+			"The organization's failure alert settings are imported with the id %q, since the API key "+
+				"decides the organization. Got %q.", orgFailureAlertImportID, req.ID))
+		return
+	}
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
+}
+
+// organizationID returns the organization of the API key, or "" after adding a diagnostic.
+func (r *orgFailureAlertResource) organizationID(ctx context.Context, diags *diag.Diagnostics) string {
+	const summary = "Unable to find the organization of the API key"
+	projects, err := r.data.Client.ListProjects(ctx)
+	if err != nil {
+		addAPIError(diags, summary, err, "")
+		return ""
+	}
+	if len(projects) > 0 {
+		return projects[0].OrganizationID
+	}
+	tags, err := r.data.Client.ListTags(ctx)
+	if err != nil {
+		addAPIError(diags, summary, err, "")
+		return ""
+	}
+	if len(tags) > 0 {
+		return tags[0].OrganizationID
+	}
+	workflows, err := r.data.Client.ListWorkflows(ctx, keeperhub.WorkflowFilter{})
+	if err != nil {
+		addAPIError(diags, summary, err, "")
+		return ""
+	}
+	if len(workflows) > 0 {
+		return workflows[0].Meta.OrganizationID
+	}
+	diags.AddError(summary, "KeeperHub has no endpoint that names the organization of an API key, so "+
+		"the provider reads it from a project, tag or workflow, and this organization has none. Create "+
+		"one, for example with keeperhub_project, and apply again.")
+	return ""
+}
+
+// save PUTs plan with version, then stores what KeeperHub saved and reports any value it changed.
+func (r *orgFailureAlertResource) save(ctx context.Context, orgID string, plan orgFailureAlertModel, version int,
+	current *keeperhub.OrgFailureAlerts, state *tfsdk.State, diags *diag.Diagnostics,
+) {
+	in, d := plan.input(ctx, version, current)
+	diags.Append(d...)
+	checkDiscordChannels(ctx, r.data.Client, in.Channels, diags)
+	if diags.HasError() {
+		return
+	}
+
+	saved, err := r.data.Client.UpdateOrgFailureAlerts(ctx, orgID, in)
+	if err != nil {
+		addAPIError(diags, "Unable to save KeeperHub organization failure alert settings", err, orgFailureAlertNotFound)
+		return
+	}
+	tflog.Debug(ctx, "Saved KeeperHub organization failure alert settings",
+		map[string]any{"organization_id": orgID, "version": saved.Version})
+
+	got, d := orgFailureAlertModelFrom(ctx, orgID, saved, plan.RecipientUserIDs.IsNull())
+	diags.Append(d...)
+	if diags.HasError() {
+		return
+	}
+	reportSavedDifferently([]savedSetting{
+		{"threshold", plan.Threshold, got.Threshold, ""},
+		{"time_limit_minutes", plan.TimeLimitMinutes, got.TimeLimitMinutes, ""},
+		{"remind_daily", plan.RemindDaily, got.RemindDaily, ""},
+		{"notify_recovery", plan.NotifyRecovery, got.NotifyRecovery, ""},
+		{"recipient_user_ids", plan.RecipientUserIDs, got.RecipientUserIDs, recipientsGuidance},
+		{"channels", plan.Channels, got.Channels, discordGuidance},
+	}, diags)
+	diags.Append(state.Set(ctx, &got)...)
+}
+
+// input builds the PUT body for m, emailing the owners when it names no recipients.
+func (m orgFailureAlertModel) input(ctx context.Context, version int, current *keeperhub.OrgFailureAlerts) (keeperhub.OrgFailureAlertsInput, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	remind, recovery := m.RemindDaily.ValueBool(), m.NotifyRecovery.ValueBool()
+	in := keeperhub.OrgFailureAlertsInput{
+		Version:          version,
+		Threshold:        int(m.Threshold.ValueInt64()),
+		TimeLimitMinutes: int64Pointer(m.TimeLimitMinutes),
+		RemindDaily:      &remind,
+		NotifyRecovery:   &recovery,
+		RecipientUserIDs: owners(current),
+		Channels:         []keeperhub.FailureAlertChannel{},
+	}
+	if !m.RecipientUserIDs.IsNull() {
+		in.RecipientUserIDs = []string{}
+		diags.Append(m.RecipientUserIDs.ElementsAs(ctx, &in.RecipientUserIDs, false)...)
+	}
+	if !m.Channels.IsNull() {
+		var d diag.Diagnostics
+		in.Channels, d = failureAlertChannelInputs(ctx, m.Channels, current.Channels)
+		diags.Append(d...)
+	}
+	return in, diags
+}
+
+// owners returns the user ids of the organization's owners, whom KeeperHub emails by default.
+func owners(current *keeperhub.OrgFailureAlerts) []string {
+	ids := []string{}
+	for _, member := range current.Members {
+		if member.Role == "owner" {
+			ids = append(ids, member.UserID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// orgFailureAlertModelFrom converts the organization's settings into the resource model. The
+// recipients stay null when KeeperHub emails the owners and the configuration named nobody.
+func orgFailureAlertModelFrom(ctx context.Context, orgID string, fa *keeperhub.OrgFailureAlerts, recipientsNull bool) (orgFailureAlertModel, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	timeLimit := 0
+	if fa.TimeLimitMinutes != nil {
+		timeLimit = *fa.TimeLimitMinutes
+	}
+	m := orgFailureAlertModel{
+		ID:               types.StringValue(orgID),
+		OrganizationID:   types.StringValue(orgID),
+		Threshold:        types.Int64Value(int64(fa.Threshold)),
+		TimeLimitMinutes: types.Int64Value(int64(timeLimit)),
+		RemindDaily:      types.BoolValue(fa.RemindDaily),
+		NotifyRecovery:   types.BoolValue(fa.NotifyRecovery),
+		RecipientUserIDs: types.SetNull(types.StringType),
+		Channels:         types.SetNull(failureAlertChannelType),
+		Version:          types.Int64Value(int64(fa.Version)),
+	}
+	if !fa.RecipientsAreDefault || !recipientsNull {
+		var d diag.Diagnostics
+		m.RecipientUserIDs, d = types.SetValueFrom(ctx, types.StringType, fa.RecipientUserIDs)
+		diags.Append(d...)
+	}
+	if len(fa.Channels) > 0 {
+		var d diag.Diagnostics
+		m.Channels, d = failureAlertChannelSet(ctx, fa.Channels)
+		diags.Append(d...)
+	}
+	return m, diags
+}

@@ -41,5 +41,5 @@ output "wallet_address" {
 - `address` (String) Wallet address of a web3 integration, EIP-55 checksummed. Null for other types.
 - `created_at` (String) When the integration was created, as an RFC 3339 timestamp.
 - `id` (String) KeeperHub identifier of the integration.
-- `is_managed` (Boolean) Whether KeeperHub manages the integration itself, such as the organization's wallet.
+- `is_managed` (Boolean) Whether the integration was created by connecting the service through its sign-in (OAuth) flow in the KeeperHub app. False for integrations entered by hand and for the organization's wallet.
 - `updated_at` (String) When the integration was last changed, as an RFC 3339 timestamp.

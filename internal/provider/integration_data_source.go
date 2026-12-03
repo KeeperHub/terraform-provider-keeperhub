@@ -64,8 +64,10 @@ func (d *integrationDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 				Computed:    true,
 			},
 			"is_managed": schema.BoolAttribute{
-				Description: "Whether KeeperHub manages the integration itself, such as the organization's wallet.",
-				Computed:    true,
+				Description: "Whether the integration was created by connecting the service through its " +
+					"sign-in (OAuth) flow in the KeeperHub app. False for integrations entered by hand " +
+					"and for the organization's wallet.",
+				Computed: true,
 			},
 			"address": schema.StringAttribute{
 				Description: "Wallet address of a web3 integration, EIP-55 checksummed. Null for other types.",

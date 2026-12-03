@@ -72,7 +72,7 @@ func TestAddAPIError(t *testing.T) {
 		},
 		"service unavailable": {
 			err: apiErr(503, "", "WRITE_CONTENTION: another write is in progress", "", "req_503"),
-			want: []string{"KeeperHub is busy and the retries ran out. Try again shortly.",
+			want: []string{"KeeperHub is busy. Try again shortly.",
 				"HTTP 503: WRITE_CONTENTION: another write is in progress", "Request ID: req_503"},
 		},
 		"decode error": {

@@ -301,6 +301,21 @@ func TestResolveSettingsRejectsHeadersDifferingOnlyInCase(t *testing.T) {
 	}
 }
 
+func TestResolveSettingsRejectsEmptyHeaderValues(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"", " ", "\n", "\t\r\n"} {
+		_, diags := resolveSettings(modelWith("key", "", map[string]string{"X-Proxy-Token": value, "X-Other": "ok"}), emptyEnv)
+		if len(diags.Errors()) != 1 {
+			t.Fatalf("value %q: diagnostics = %v, want one error", value, diags)
+		}
+		got := diags.Errors()[0]
+		if got.Summary() != "Empty header value" || !strings.Contains(got.Detail(), "Header X-Proxy-Token has no value") ||
+			!attachedTo(got, path.Root("headers").AtMapKey("X-Proxy-Token")) {
+			t.Fatalf("value %q: got %q: %q, want an empty value error on headers[\"X-Proxy-Token\"]", value, got.Summary(), got.Detail())
+		}
+	}
+}
+
 func TestResolveSettingsRejectsInvalidHosts(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
@@ -388,6 +403,26 @@ func TestResolveSettingsMergesAccessHeaders(t *testing.T) {
 		"config only": {
 			config: map[string]string{"X-Proxy-Token": "p"},
 			want:   map[string]string{"X-Proxy-Token": "p"},
+		},
+		"values are trimmed": {
+			env: map[string]string{
+				"KEEPERHUB_CF_ACCESS_CLIENT_ID":     "a\n",
+				"KEEPERHUB_CF_ACCESS_CLIENT_SECRET": " s\r\n",
+				"KEEPERHUB_CF_AUTHORIZATION":        "jwt\n",
+			},
+			config: map[string]string{"X-Proxy-Token": "\tp\n"},
+			want: map[string]string{
+				"CF-Access-Client-Id": "a", "CF-Access-Client-Secret": "s",
+				"Cookie": "CF_Authorization=jwt", "X-Proxy-Token": "p",
+			},
+		},
+		"blank env values are unset": {
+			env: map[string]string{
+				"KEEPERHUB_CF_ACCESS_CLIENT_ID":     "a",
+				"KEEPERHUB_CF_ACCESS_CLIENT_SECRET": "\n",
+				"KEEPERHUB_CF_AUTHORIZATION":        " ",
+			},
+			want: map[string]string{},
 		},
 		"neither": {
 			want: map[string]string{},
@@ -565,6 +600,31 @@ func TestConfigureSendsAccessHeadersFromEnv(t *testing.T) {
 		"CF-Access-Client-Id":     "env-id",
 		"CF-Access-Client-Secret": "env-secret",
 		"Cookie":                  "CF_Authorization=env-jwt",
+	}
+	for name, value := range want {
+		if got := h.Get(name); got != value {
+			t.Errorf("header %s = %q, want %q", name, got, value)
+		}
+	}
+}
+
+func TestConfigureSendsTrimmedHeaders(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	env := mapEnv(map[string]string{
+		"KEEPERHUB_CF_ACCESS_CLIENT_ID":     "env-id\n",
+		"KEEPERHUB_CF_ACCESS_CLIENT_SECRET": "env-secret\n",
+		"KEEPERHUB_CF_AUTHORIZATION":        "env-jwt\n",
+	})
+	values := keyAndHost(srv.URL)
+	values.Headers = headerValues(map[string]string{"X-Proxy-Token": "file-token\n"})
+
+	h := requestHeaders(t, srv, configured(t, values, env))
+	want := map[string]string{
+		"CF-Access-Client-Id":     "env-id",
+		"CF-Access-Client-Secret": "env-secret",
+		"Cookie":                  "CF_Authorization=env-jwt",
+		"X-Proxy-Token":           "file-token",
 	}
 	for name, value := range want {
 		if got := h.Get(name); got != value {

@@ -114,8 +114,10 @@ func (p *keeperhubProvider) Schema(_ context.Context, _ provider.SchemaRequest, 
 					"KEEPERHUB_CF_ACCESS_CLIENT_SECRET (both required) are sent as CF-Access-Client-Id " +
 					"and CF-Access-Client-Secret, and KEEPERHUB_CF_AUTHORIZATION is sent as the " +
 					"CF_Authorization cookie. A header set here wins over one from the environment with " +
-					"the same name. Authorization, User-Agent and KeeperHub-Version are set by the " +
-					"provider and cannot be overridden.",
+					"the same name. Surrounding whitespace, such as the newline a value read with file() " +
+					"keeps, is removed from every value; a header set here that is left empty is an error, " +
+					"and an empty environment variable counts as unset. Authorization, User-Agent and " +
+					"KeeperHub-Version are set by the provider and cannot be overridden.",
 				ElementType: types.StringType,
 				Optional:    true,
 				Sensitive:   true,
@@ -236,6 +238,15 @@ func resolveSettings(data providerModel, getenv func(string) string) (settings, 
 			)
 			continue
 		}
+		value := strings.TrimSpace(str.ValueString())
+		if value == "" {
+			diags.AddAttributeError(
+				path.Root("headers").AtMapKey(name),
+				"Empty header value",
+				"Header "+name+" has no value once surrounding whitespace is removed. Set a value or remove the header.",
+			)
+			continue
+		}
 		// MergeHeaders keeps only one of two names that differ in case, so they are refused here.
 		if dup, ok := seen[strings.ToLower(name)]; ok {
 			first, second := min(dup, name), max(dup, name)
@@ -247,7 +258,7 @@ func resolveSettings(data providerModel, getenv func(string) string) (settings, 
 			continue
 		}
 		seen[strings.ToLower(name)] = name
-		headers[name] = str.ValueString()
+		headers[name] = value
 	}
 	cfg.Headers = keeperhub.MergeHeaders(keeperhub.MergeCloudflareAccessEnv(accessEnv(getenv), nil), headers)
 
@@ -290,13 +301,13 @@ func firstEnv(getenv func(string) string, names ...string) string {
 	return ""
 }
 
-// accessEnv lets the SDK's Cloudflare Access lookup read only the provider's namespaced variables.
+// accessEnv lets the SDK's Cloudflare Access lookup read only the provider's namespaced variables, trimmed.
 func accessEnv(getenv func(string) string) func(string) string {
 	return func(name string) string {
 		if !accessEnvNames[name] {
 			return ""
 		}
-		return getenv(envAccessPrefix + name)
+		return strings.TrimSpace(getenv(envAccessPrefix + name))
 	}
 }
 

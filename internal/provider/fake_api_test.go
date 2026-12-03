@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -27,10 +28,14 @@ type fakeAPI struct {
 	// are not available to it.
 	orgAlertsHidden bool
 	// orgPuts records every organization failure alert save, in order.
-	orgPuts      []keeperhub.OrgFailureAlertsInput
-	workflows    []keeperhub.Workflow
-	members      map[string]string
-	integrations []keeperhub.Integration
+	orgPuts   []keeperhub.OrgFailureAlertsInput
+	workflows []keeperhub.Workflow
+	// addressBook holds the organization's entries, newest first.
+	addressBook []keeperhub.AddressBookEntry
+	// addressPatches records the body of every address book update, in order.
+	addressPatches []keeperhub.AddressBookInput
+	members        map[string]string
+	integrations   []keeperhub.Integration
 	// integrationConfigs holds each integration's stored config, secrets included.
 	integrationConfigs map[string]map[string]any
 	// integrationWrites records the body of every integration create and update, in order.
@@ -147,6 +152,8 @@ func (f *fakeServer) serveAPI(w http.ResponseWriter, r *http.Request) bool {
 		a.serveProjects(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/projects"), "/"))
 	case p == "/api/tags" || strings.HasPrefix(p, "/api/tags/"):
 		a.serveTags(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/tags"), "/"))
+	case p == "/api/address-book" || strings.HasPrefix(p, "/api/address-book/"):
+		a.serveAddressBook(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/address-book"), "/"))
 	case p == "/api/workflows" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, append([]keeperhub.Workflow{}, a.workflows...))
 	case strings.HasPrefix(p, "/api/organizations/") && strings.HasSuffix(p, "/failure-alerts"):
@@ -688,6 +695,93 @@ func (a *fakeAPI) orgAlertsView() keeperhub.OrgFailureAlerts {
 		Members:              members,
 		CanManage:            true,
 		Version:              s.version,
+	}
+}
+
+var fakeAddressPattern = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
+
+// checkAddressBookInput applies the API's rules to an entry other than id, returning a status
+// and message when it refuses.
+func (a *fakeAPI) checkAddressBookInput(id string, in keeperhub.AddressBookInput) (int, string) {
+	if in.Label != nil && strings.TrimSpace(*in.Label) == "" {
+		return http.StatusBadRequest, "Label and address are required"
+	}
+	if in.Address == nil {
+		return 0, ""
+	}
+	address := strings.TrimSpace(*in.Address)
+	if !fakeAddressPattern.MatchString(address) {
+		return http.StatusBadRequest, "Invalid Ethereum address format"
+	}
+	if slices.ContainsFunc(a.addressBook, func(e keeperhub.AddressBookEntry) bool {
+		return e.ID != id && e.Address == strings.ToLower(address)
+	}) {
+		return http.StatusConflict, "This address is already in your address book."
+	}
+	return 0, ""
+}
+
+func (a *fakeAPI) serveAddressBook(w http.ResponseWriter, r *http.Request, id string) {
+	if id == "" {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, append([]keeperhub.AddressBookEntry{}, a.addressBook...))
+		case http.MethodPost:
+			var in keeperhub.AddressBookInput
+			if !decodeBody(w, r, &in) {
+				return
+			}
+			if in.Label == nil || in.Address == nil {
+				apiErrorReply(w, http.StatusBadRequest, "Label and address are required")
+				return
+			}
+			if status, msg := a.checkAddressBookInput("", in); status != 0 {
+				apiErrorReply(w, status, msg)
+				return
+			}
+			now := a.now()
+			entry := keeperhub.AddressBookEntry{
+				ID: a.newID("ab"), Label: strings.TrimSpace(*in.Label),
+				Address: strings.ToLower(strings.TrimSpace(*in.Address)), CreatedAt: now, UpdatedAt: now,
+			}
+			a.addressBook = append([]keeperhub.AddressBookEntry{entry}, a.addressBook...)
+			writeJSON(w, http.StatusCreated, entry)
+		default:
+			apiErrorReply(w, http.StatusMethodNotAllowed, "method not allowed")
+		}
+		return
+	}
+
+	index := slices.IndexFunc(a.addressBook, func(e keeperhub.AddressBookEntry) bool { return e.ID == id })
+	if index < 0 {
+		apiErrorReply(w, http.StatusNotFound, "Address book entry not found")
+		return
+	}
+	entry := &a.addressBook[index]
+	switch r.Method {
+	case http.MethodPatch:
+		var in keeperhub.AddressBookInput
+		if !decodeBody(w, r, &in) {
+			return
+		}
+		a.addressPatches = append(a.addressPatches, in)
+		if status, msg := a.checkAddressBookInput(id, in); status != 0 {
+			apiErrorReply(w, status, msg)
+			return
+		}
+		if in.Label != nil {
+			entry.Label = strings.TrimSpace(*in.Label)
+		}
+		if in.Address != nil {
+			entry.Address = strings.ToLower(strings.TrimSpace(*in.Address))
+		}
+		entry.UpdatedAt = a.now()
+		writeJSON(w, http.StatusOK, *entry)
+	case http.MethodDelete:
+		a.addressBook = slices.Delete(a.addressBook, index, index+1)
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	default:
+		apiErrorReply(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 

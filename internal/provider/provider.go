@@ -176,6 +176,7 @@ func (p *keeperhubProvider) Resources(_ context.Context) []func() resource.Resou
 		NewWorkflowFailureAlertResource,
 		NewIntegrationResource,
 		NewOrgFailureAlertResource,
+		NewAddressBookEntryResource,
 	}
 }
 

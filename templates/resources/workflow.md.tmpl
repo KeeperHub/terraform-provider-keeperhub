@@ -53,7 +53,9 @@ applied.
 
 Nodes that use an integration, such as a wallet or a messaging service, reference it by its ID in
 the node's configuration (`integrationId`). Credentials stay in KeeperHub and never belong in the
-definition. An exported workflow that already uses the integration shows its ID.
+definition. The editor's export leaves these IDs out, so add `integrationId` back to each node
+that uses one; the [importing guide](../guides/importing-workflows#connections-a-step-uses) shows
+where to find it.
 
 ## Drift
 

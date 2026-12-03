@@ -1,0 +1,48 @@
+name: KeeperHub workflows
+
+on:
+  pull_request:
+    paths: ["keeperhub/**"]
+  push:
+    branches: [main]
+    paths: ["keeperhub/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: keeperhub
+    env:
+      TF_IN_AUTOMATION: "1"
+      # A key with only the read permission: enough to plan, not to apply.
+      KEEPERHUB_API_KEY: ${{ secrets.KEEPERHUB_API_KEY_READ }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -input=false
+      - run: terraform validate
+      - run: terraform plan -input=false -lock=false
+
+  apply:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: keeperhub
+    concurrency: keeperhub-apply
+    defaults:
+      run:
+        working-directory: keeperhub
+    env:
+      TF_IN_AUTOMATION: "1"
+      # A key with the read and write permissions.
+      KEEPERHUB_API_KEY: ${{ secrets.KEEPERHUB_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform init -input=false
+      - run: terraform apply -input=false -auto-approve

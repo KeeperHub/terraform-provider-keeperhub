@@ -75,7 +75,8 @@ func describeAPIError(e *keeperhub.APIError, notFound string) string {
 	case http.StatusUnauthorized:
 		lead = "KeeperHub rejected the API key. Check api_key or " + envAPIKey + "."
 	case http.StatusForbidden:
-		lead = "The API key is not allowed to do this."
+		lead = "The API key is not allowed to do this, or an access proxy in front of the host refused " +
+			"the request (check headers or the Cloudflare Access settings)."
 	case http.StatusNotFound:
 		lead = notFound
 	case http.StatusConflict, http.StatusPreconditionFailed:

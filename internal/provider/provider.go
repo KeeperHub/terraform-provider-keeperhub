@@ -94,7 +94,8 @@ func (p *keeperhubProvider) Schema(_ context.Context, _ provider.SchemaRequest, 
 				Description: "KeeperHub API key used as a Bearer token. API keys are scoped to one " +
 					"organization, so every request acts on that organization. Can also be set " +
 					"with the " + envAPIKey + " environment variable, or " + envCLIAPIKey + " as the kh " +
-					"CLI uses. One of them is required.",
+					"CLI uses. One of them is required. Surrounding whitespace, such as the newline a " +
+					"key read with file() keeps, is removed.",
 				Optional:  true,
 				Sensitive: true,
 			},
@@ -197,8 +198,8 @@ func hasUnknown(data providerModel) bool {
 func resolveSettings(data providerModel, getenv func(string) string) (settings, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	cfg := settings{
-		APIKey: data.APIKey.ValueString(),
-		Host:   data.Host.ValueString(),
+		APIKey: strings.TrimSpace(data.APIKey.ValueString()),
+		Host:   strings.TrimSpace(data.Host.ValueString()),
 	}
 
 	if cfg.APIKey == "" {
@@ -279,10 +280,10 @@ func isLoopback(hostname string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// firstEnv returns the first non-empty value among the named variables.
+// firstEnv returns the first value among the named variables that is not blank, with surrounding whitespace removed.
 func firstEnv(getenv func(string) string, names ...string) string {
 	for _, name := range names {
-		if v := getenv(name); v != "" {
+		if v := strings.TrimSpace(getenv(name)); v != "" {
 			return v
 		}
 	}

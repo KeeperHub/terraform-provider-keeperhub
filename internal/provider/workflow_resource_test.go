@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -954,7 +955,7 @@ import {
 	}
 }
 
-func TestEnabledWhenUnset(t *testing.T) {
+func TestKeepWhenUnsetBool(t *testing.T) {
 	t.Parallel()
 	unknown, null := types.BoolUnknown(), types.BoolNull()
 	cases := map[string]struct {
@@ -970,7 +971,7 @@ func TestEnabledWhenUnset(t *testing.T) {
 			t.Parallel()
 			req := planmodifier.BoolRequest{ConfigValue: tc.config, StateValue: tc.state, PlanValue: tc.plan}
 			resp := planmodifier.BoolResponse{PlanValue: tc.plan}
-			enabledWhenUnset{}.PlanModifyBool(context.Background(), req, &resp)
+			keepWhenUnset{}.PlanModifyBool(context.Background(), req, &resp)
 			if !resp.PlanValue.Equal(tc.want) {
 				t.Fatalf("plan = %s, want %s", resp.PlanValue, tc.want)
 			}
@@ -1565,6 +1566,10 @@ func TestSameDesiredState(t *testing.T) {
 		"definition": func(m *workflowResourceModel) {
 			m.Definition = newDefinitionValue(definitionWith("9", "<", "web3/check-balance"))
 		},
+		"is_listed":           func(m *workflowResourceModel) { m.IsListed = types.BoolValue(true) },
+		"listed_slug":         func(m *workflowResourceModel) { m.ListedSlug = types.StringValue("x") },
+		"price_usdc_per_call": func(m *workflowResourceModel) { m.PriceUSDCPerCall = newDecimalPointerValue(new("1")) },
+		"input_schema":        func(m *workflowResourceModel) { m.InputSchema = jsontypes.NewNormalizedValue(`{}`) },
 	}
 	moved := base
 	moved.Definition = newDefinitionValue(testDefinitionMoved)

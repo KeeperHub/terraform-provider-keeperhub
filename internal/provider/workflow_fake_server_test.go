@@ -41,6 +41,13 @@ type fakeWorkflow struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	DeletedAt    *time.Time
+
+	IsListed   bool
+	ListedSlug *string
+	// Price is stored as sent, the way a numeric column keeps the digits it was given.
+	Price *string
+	// InputSchema is stored the way jsonb returns it: compact, with keys reordered.
+	InputSchema json.RawMessage
 }
 
 // fakeDelete is one DELETE by key the fake accepted.
@@ -77,6 +84,8 @@ type fakeWorkflows struct {
 	canonicalizeBodies []map[string]json.RawMessage
 	// beforeWrite, when set, runs once before the next PUT, PATCH or DELETE is handled.
 	beforeWrite func(*fakeWorkflows)
+	// patchBodies are the PATCH bodies the fake received, in order.
+	patchBodies []map[string]json.RawMessage
 }
 
 // serve handles the workflow routes and reports whether r was one of them.
@@ -246,6 +255,8 @@ func (s *fakeWorkflows) put(w http.ResponseWriter, r *http.Request, key string) 
 	}
 	desired.ID, desired.CreatedAt, desired.UpdatedAt = live.ID, live.CreatedAt, s.tick()
 	desired.WorkflowType = fakeWorkflowType(desired.Nodes, live.WorkflowType)
+	// PUT by key leaves the listing alone.
+	desired.IsListed, desired.ListedSlug, desired.Price, desired.InputSchema = live.IsListed, live.ListedSlug, live.Price, live.InputSchema
 	*live = desired
 	s.writeWorkflow(w, http.StatusOK, live, map[string]any{"changed": true})
 }
@@ -286,6 +297,7 @@ func (s *fakeWorkflows) patch(w http.ResponseWriter, r *http.Request, id string)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Failed to update workflow"})
 		return
 	}
+	s.patchBodies = append(s.patchBodies, body)
 	next := *wf
 	if isJSONArray(body["nodes"]) || isJSONArray(body["edges"]) {
 		sentNodes, sentEdges := orArray(body["nodes"]), orArray(body["edges"])
@@ -327,10 +339,81 @@ func (s *fakeWorkflows) patch(w http.ResponseWriter, r *http.Request, id string)
 			_ = json.Unmarshal(raw, target)
 		}
 	}
+	if refused := s.patchListing(wf, &next, body); refused != nil {
+		writeJSON(w, refused.status, refused.body)
+		return
+	}
 	next.WorkflowType = fakeWorkflowType(next.Nodes, wf.WorkflowType)
 	next.UpdatedAt = s.tick()
 	*wf = next
 	s.writeWorkflow(w, http.StatusOK, wf, nil)
+}
+
+type fakeRefusal struct {
+	status int
+	body   map[string]any
+}
+
+// patchListing applies the listing fields of a PATCH with the route's gates: a fixed slug
+// while listed, a slug and an input schema to be listed, and one workflow per slug.
+func (s *fakeWorkflows) patchListing(wf, next *fakeWorkflow, body map[string]json.RawMessage) *fakeRefusal {
+	var sentSlug *string
+	_, hasSlug := body["listedSlug"]
+	if hasSlug {
+		_ = json.Unmarshal(body["listedSlug"], &sentSlug)
+		if wf.IsListed && wf.ListedSlug != nil && !equalStringPtr(sentSlug, wf.ListedSlug) {
+			return &fakeRefusal{http.StatusBadRequest, map[string]any{
+				"error": "This slug cannot be changed after listing. Create a new workflow if you need a different slug.",
+			}}
+		}
+		next.ListedSlug = sentSlug
+	}
+	var listed *bool
+	_ = json.Unmarshal(body["isListed"], &listed)
+	unlisting := listed != nil && !*listed && wf.IsListed
+	listing := listed != nil && *listed && !wf.IsListed
+	if raw, ok := body["inputSchema"]; ok {
+		next.InputSchema = fakeJSONB(raw)
+	}
+	if !unlisting && (listing || wf.IsListed) {
+		if next.ListedSlug == nil || strings.TrimSpace(*next.ListedSlug) == "" {
+			return &fakeRefusal{http.StatusUnprocessableEntity, map[string]any{
+				"error": "SLUG_REQUIRED", "message": "Listed workflows must have a slug.",
+			}}
+		}
+		_, sentSchema := body["inputSchema"]
+		if (sentSchema || listing) && len(next.InputSchema) == 0 {
+			return &fakeRefusal{http.StatusUnprocessableEntity, map[string]any{
+				"error": "INPUT_SCHEMA_REQUIRED", "message": "Listed workflows must declare an `inputSchema`.",
+			}}
+		}
+	}
+	if hasSlug && sentSlug != nil {
+		for _, other := range s.byID {
+			if other != wf && equalStringPtr(other.ListedSlug, sentSlug) {
+				return &fakeRefusal{http.StatusBadRequest, map[string]any{
+					"error": "This slug is already in use. Choose a different slug.",
+				}}
+			}
+		}
+	}
+	if raw, ok := body["priceUsdcPerCall"]; ok {
+		_ = json.Unmarshal(raw, &next.Price)
+	}
+	if listed != nil {
+		next.IsListed = *listed
+	}
+	return nil
+}
+
+// fakeJSONB stores JSON the way a jsonb column returns it, or nil for null.
+func fakeJSONB(raw json.RawMessage) json.RawMessage {
+	var v any
+	if json.Unmarshal(raw, &v) != nil || v == nil {
+		return nil
+	}
+	out, _ := json.Marshal(v)
+	return out
 }
 
 func orArray(raw json.RawMessage) json.RawMessage {
@@ -528,6 +611,7 @@ func (s *fakeWorkflows) writeWorkflow(w http.ResponseWriter, status int, wf *fak
 		"id": wf.ID, "key": wf.Key, "name": wf.Name, "description": wf.Description, "enabled": wf.Enabled,
 		"projectId": wf.ProjectID, "tagId": wf.TagID, "nodes": wf.Nodes, "edges": wf.Edges,
 		"createdAt": createdAt, "updatedAt": updatedAt,
+		"isListed": wf.IsListed, "listedSlug": wf.ListedSlug, "priceUsdcPerCall": wf.Price, "inputSchema": wf.InputSchema,
 		"meta": map[string]any{
 			"id": wf.ID, "organizationId": "org_test", "etag": etag,
 			"contentHash": fakeContentHash(wf.Nodes, wf.Edges), "workflowType": wf.WorkflowType,
@@ -644,9 +728,15 @@ func (s *fakeWorkflows) seed(t *testing.T, key, name, definition string) string 
 // mutate changes the live workflow holding testWorkflowKey out of band, as an edit in the UI would.
 func (s *fakeWorkflows) mutate(t *testing.T, change func(*fakeWorkflow)) {
 	t.Helper()
+	s.mutateKey(t, testWorkflowKey, change)
+}
+
+// mutateKey changes the live workflow holding key out of band.
+func (s *fakeWorkflows) mutateKey(t *testing.T, key string, change func(*fakeWorkflow)) {
+	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.mutateLocked(t, testWorkflowKey, change)
+	s.mutateLocked(t, key, change)
 }
 
 func (s *fakeWorkflows) mutateLocked(t *testing.T, key string, change func(*fakeWorkflow)) {
@@ -679,6 +769,12 @@ func (s *fakeWorkflows) live(key string) *fakeWorkflow {
 	}
 	c := *wf
 	return &c
+}
+
+func (s *fakeWorkflows) patches() []map[string]json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.patchBodies)
 }
 
 func (s *fakeWorkflows) deleteCalls() []fakeDelete {

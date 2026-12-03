@@ -137,8 +137,8 @@ where to find it.
 Every refresh reads the workflow by its ID. A change made outside Terraform, in the editor or
 through the API, shows up in the next plan as a difference on the attributes it touched, and
 `terraform apply` puts the configured values back. A key renamed in the editor shows up as a
-change on `key`, which is renamed back in place. An `enabled` left unset is the exception, as
-described below.
+change on `key`, which is renamed back in place. An `enabled` or a listing argument left unset is
+the exception, as described below.
 
 A workflow deleted outside Terraform is removed from state, and the next plan creates it again.
 
@@ -171,6 +171,51 @@ Set `enabled` to have Terraform manage it. A workflow turned on or off in the ap
 as a difference, and the next apply puts the configured value back. Removing `enabled` from the
 configuration later hands it back to the app without changing it.
 
+## Listing the workflow
+
+Set `is_listed`, `listed_slug`, `price_usdc_per_call` and `input_schema` to publish the workflow
+for agents to call:
+
+```terraform
+resource "keeperhub_workflow" "price_check" {
+  key        = "treasury/price-check"
+  name       = "Price check"
+  definition = file("${path.module}/workflow.json")
+
+  # Publishes the workflow for agents to call at its slug.
+  is_listed           = true
+  listed_slug         = "treasury-price-check"
+  price_usdc_per_call = "0.05"
+  input_schema = jsonencode({
+    type = "object"
+    properties = {
+      threshold = { type = "number" }
+    }
+  })
+}
+```
+
+Listing needs a slug and an input schema, and the plan fails when either is missing.
+`price_usdc_per_call` is a string, so no digit is lost, and `"0.05"` and `"0.050"` are the same
+price; set it to `"0"` for a free workflow. `input_schema` is compared as JSON, so key order and
+whitespace never cause a difference.
+
+The slug cannot change while the workflow is listed, since callers reach it by that slug, and a
+plan that changes it on a listed workflow fails. To move the workflow to another slug, set
+`is_listed = false` together with the new slug and apply, which unlists it first, then set
+`is_listed = true` and apply again.
+
+Like `enabled`, each listing argument can be left unset to let the app control it. Terraform then
+keeps the value the workflow has, and a change made in the app is not drift. Removing an argument
+from the configuration later hands it back to the app without changing it, so to unlist the
+workflow through Terraform, set `is_listed = false` rather than removing it.
+
+A change to the definition replaces the workflow by key and leaves its listing alone, and a
+listing change is sent after it in a separate request. When the definition is saved and the
+listing is then refused, the state keeps the saved definition, and the next plan shows only the
+listing change. A new workflow whose listing is refused stays in state marked as tainted, so the
+next apply replaces it.
+
 ## Creating and deleting
 
 Creating a workflow never takes over an existing one: when a workflow already holds the key, the
@@ -193,6 +238,10 @@ to delete the history too.
 
 - `description` (String) Description of the workflow.
 - `enabled` (Boolean) Whether the workflow runs on its trigger. Leave it unset to let the app control it: Terraform then keeps the value the workflow has, and a new workflow starts disabled.
+- `input_schema` (String) JSON schema object of the input a call to the listed workflow takes, or null. Use `jsonencode({ type = "object" })` for a workflow that takes no input. Key order and whitespace never cause a difference. Leave it unset to keep the workflow's schema.
+- `is_listed` (Boolean) Whether the workflow is listed: published at `listed_slug` for agents to call. Listing needs `listed_slug` and `input_schema`, and an API key cannot list a workflow with a step that sends from the organization's wallet. Leave it unset to let the app control it: Terraform then keeps the value the workflow has, and a new workflow starts unlisted.
+- `listed_slug` (String) Slug a listed workflow is called by, such as `low-balance-alert`. It cannot change while the workflow is listed. KeeperHub checks it when it is saved, and refuses a reserved word or a slug another workflow uses. To move a listed workflow to another slug, set `is_listed = false` with the new slug and apply, then list it again. Leave it unset to keep the workflow's slug.
+- `price_usdc_per_call` (String) Price of one call to the listed workflow in USDC, as a decimal string such as `"0.05"`, or null. `"0"` is free. A string keeps every digit, and `"0.05"` and `"0.050"` are the same price. Leave it unset to keep the workflow's price.
 - `project_id` (String) ID of the project the workflow belongs to. Leave it unset for no project.
 - `purge_history_on_destroy` (Boolean) Whether destroying the workflow also deletes its run history. Defaults to false, which keeps the history.
 - `tag_id` (String) ID of the tag on the workflow. Leave it unset for no tag.

@@ -5,6 +5,6 @@ resource "keeperhub_workflow" "low_balance" {
   # Set enabled to manage it here, or leave it unset to let the app control it.
   enabled = true
 
-  # A file exported from the workflow editor works as is.
+  # An editor export works as is for a workflow without connections.
   definition = file("${path.module}/workflow.json")
 }

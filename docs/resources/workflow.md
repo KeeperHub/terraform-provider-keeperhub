@@ -20,7 +20,7 @@ resource "keeperhub_workflow" "low_balance" {
   # Set enabled to manage it here, or leave it unset to let the app control it.
   enabled = true
 
-  # A file exported from the workflow editor works as is.
+  # An editor export works as is for a workflow without connections.
   definition = file("${path.module}/workflow.json")
 }
 ```
@@ -185,7 +185,7 @@ to delete the history too.
 
 ### Required
 
-- `definition` (String) The workflow graph as JSON: an object with `nodes` and `edges` arrays. An editor export works as is: other top-level fields are ignored, and node positions, `data.status` and other editor-only keys never cause a difference. Integrations are referenced by ID inside node configuration; credentials never belong here.
+- `definition` (String) The workflow graph as JSON: an object with `nodes` and `edges` arrays. Other top-level fields are ignored, and node positions, `data.status` and other editor-only keys never cause a difference. An editor export works as is for a workflow without connections. The export leaves out the connection a node uses, so set `integrationId` in that node's configuration, for example from the `keeperhub_integration` data source, or start from the stored definition through the `keeperhub_workflow` data source. Credentials never belong here.
 - `key` (String) Stable name of the workflow, unique among the organization's workflows, such as `payments/settle-invoices`. Use 1 to 128 of a-z, 0-9, `.`, `_`, `/` and `-`, starting with a letter or digit; no segment between slashes may be empty, `.` or `..`. Changing it renames the workflow in place.
 - `name` (String) Display name of the workflow.
 

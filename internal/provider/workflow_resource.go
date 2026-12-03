@@ -87,10 +87,12 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Validators:  []validator.String{nonEmptyString{}},
 			},
 			"definition": schema.StringAttribute{
-				Description: descWorkflowDefinition + " An editor export works as is: other top-level " +
-					"fields are ignored, and node positions, `data.status` and other editor-only keys never " +
-					"cause a difference. Integrations are referenced by ID inside node configuration; " +
-					"credentials never belong here.",
+				Description: descWorkflowDefinition + " Other top-level fields are ignored, and node " +
+					"positions, `data.status` and other editor-only keys never cause a difference. An editor " +
+					"export works as is for a workflow without connections. The export leaves out the " +
+					"connection a node uses, so set `integrationId` in that node's configuration, for example " +
+					"from the `keeperhub_integration` data source, or start from the stored definition " +
+					"through the `keeperhub_workflow` data source. Credentials never belong here.",
 				Required:   true,
 				CustomType: definitionType{},
 			},

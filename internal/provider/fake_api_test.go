@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,7 +23,11 @@ type fakeAPI struct {
 	alerts       map[string]*fakeAlerts
 	members      map[string]string
 	integrations []keeperhub.Integration
-	actions      map[string]keeperhub.ActionSchema
+	// integrationConfigs holds each integration's stored config, secrets included.
+	integrationConfigs map[string]map[string]any
+	// integrationWrites records the body of every integration create and update, in order.
+	integrationWrites []map[string]any
+	actions           map[string]keeperhub.ActionSchema
 
 	// channelChecks counts saved channels that came without the id of an unchanged channel.
 	channelChecks int
@@ -60,7 +65,8 @@ func newFakeAPI() fakeAPI {
 			"wf_scheduled": {applies: true},
 			"wf_manual":    {applies: false},
 		},
-		members: map[string]string{"user_owner": "owner", "user_admin": "admin", "user_member": "member"},
+		members:            map[string]string{"user_owner": "owner", "user_admin": "admin", "user_member": "member"},
+		integrationConfigs: map[string]map[string]any{},
 		integrations: []keeperhub.Integration{
 			{ID: "int_slack", Name: "Team Slack", Type: "slack", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-02T00:00:00Z"},
 			{ID: "int_discord", Name: "Alerts", Type: "discord", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"},
@@ -123,7 +129,7 @@ func (f *fakeServer) serveAPI(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		writeJSON(w, http.StatusOK, action)
-	case p == "/api/integrations":
+	case p == "/api/integrations" && r.Method == http.MethodGet:
 		out := []keeperhub.Integration{}
 		for _, i := range a.integrations {
 			if t := r.URL.Query().Get("type"); t == "" || i.Type == t {
@@ -131,6 +137,8 @@ func (f *fakeServer) serveAPI(w http.ResponseWriter, r *http.Request) bool {
 			}
 		}
 		writeJSON(w, http.StatusOK, out)
+	case p == "/api/integrations" || strings.HasPrefix(p, "/api/integrations/"):
+		a.serveIntegration(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/integrations"), "/"))
 	default:
 		return false
 	}
@@ -397,6 +405,125 @@ func (a *fakeAPI) saveAlerts(s *fakeAlerts, in keeperhub.FailureAlertsInput) (in
 	s.disableWorkflow = in.DisableWorkflow
 	s.version++
 	return 0, ""
+}
+
+// fakeSecretKeys are the credential keys of the integration types the fake knows. Every key of
+// another type counts as a secret, as on KeeperHub.
+var fakeSecretKeys = map[string][]string{
+	"slack":     {"apiKey"},
+	"discord":   {"webhookUrl"},
+	"telegram":  {"botToken"},
+	"pagerduty": {"apiToken", "oauthClientSecret"},
+}
+
+// isFakeSecret reports whether key holds a credential for integrations of type kind.
+func isFakeSecret(kind, key string) bool {
+	keys, known := fakeSecretKeys[kind]
+	return !known || slices.Contains(keys, key)
+}
+
+// integrationWriteBody is what the fake reads from an integration create or update.
+type integrationWriteBody struct {
+	Name              *string        `json:"name"`
+	Type              string         `json:"type"`
+	Config            map[string]any `json:"config"`
+	ClearedConfigKeys []string       `json:"clearedConfigKeys"`
+}
+
+func (a *fakeAPI) serveIntegration(w http.ResponseWriter, r *http.Request, id string) {
+	var body integrationWriteBody
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		var raw map[string]any
+		if !decodeBody(w, r, &raw) {
+			return
+		}
+		a.integrationWrites = append(a.integrationWrites, raw)
+		encoded, _ := json.Marshal(raw)
+		_ = json.Unmarshal(encoded, &body)
+	}
+
+	if id == "" {
+		if r.Method != http.MethodPost {
+			apiErrorReply(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if body.Type == "" || body.Config == nil {
+			apiErrorReply(w, http.StatusBadRequest, "Request body must include both `type` and `config` fields")
+			return
+		}
+		if body.Type == keeperhub.IntegrationTypeWeb3 && slices.ContainsFunc(a.integrations, func(i keeperhub.Integration) bool {
+			return i.Type == keeperhub.IntegrationTypeWeb3
+		}) {
+			apiErrorReply(w, http.StatusConflict, "This organization already has a web3 integration")
+			return
+		}
+		now := a.now()
+		created := keeperhub.Integration{ID: a.newID("int"), Name: deref(body.Name), Type: body.Type, CreatedAt: now, UpdatedAt: now}
+		a.integrations = append(a.integrations, created)
+		a.integrationConfigs[created.ID] = body.Config
+		writeJSON(w, http.StatusOK, created)
+		return
+	}
+
+	index := slices.IndexFunc(a.integrations, func(i keeperhub.Integration) bool { return i.ID == id })
+	if index < 0 {
+		apiErrorReply(w, http.StatusNotFound, "Integration not found")
+		return
+	}
+	item := &a.integrations[index]
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, a.integrationDetail(*item))
+	case http.MethodPut:
+		if body.Name != nil {
+			item.Name = *body.Name
+		}
+		stored := a.integrationConfigs[id]
+		if stored == nil {
+			stored = map[string]any{}
+		}
+		for key, value := range body.Config {
+			if isFakeSecret(item.Type, key) && (value == nil || value == "") {
+				continue
+			}
+			stored[key] = value
+		}
+		for _, key := range body.ClearedConfigKeys {
+			if v, ok := body.Config[key]; !ok || v == nil || v == "" {
+				delete(stored, key)
+			}
+		}
+		a.integrationConfigs[id] = stored
+		item.UpdatedAt = a.now()
+		writeJSON(w, http.StatusOK, a.integrationDetail(*item))
+	case http.MethodDelete:
+		a.integrations = slices.Delete(a.integrations, index, index+1)
+		delete(a.integrationConfigs, id)
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	default:
+		apiErrorReply(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+// integrationDetail is i as KeeperHub returns it, without its secret values.
+func (a *fakeAPI) integrationDetail(i keeperhub.Integration) keeperhub.IntegrationDetail {
+	detail := keeperhub.IntegrationDetail{
+		ID: i.ID, Name: i.Name, Type: i.Type, Config: map[string]any{}, StoredSecretKeys: []string{},
+		CreatedAt: i.CreatedAt, UpdatedAt: i.UpdatedAt,
+	}
+	_, known := fakeSecretKeys[i.Type]
+	for _, key := range slices.Sorted(maps.Keys(a.integrationConfigs[i.ID])) {
+		value := a.integrationConfigs[i.ID][key]
+		switch {
+		case !isFakeSecret(i.Type, key):
+			detail.Config[key] = value
+		case known && value != "":
+			if _, ok := value.(string); ok {
+				detail.StoredSecretKeys = append(detail.StoredSecretKeys, key)
+			}
+		}
+	}
+	return detail
 }
 
 // integration returns the type and name of the integration with the given id.

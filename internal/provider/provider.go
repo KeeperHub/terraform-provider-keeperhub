@@ -4,8 +4,11 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/keeperhub/keeperhub-go"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -199,20 +203,24 @@ func resolveSettings(data providerModel, getenv func(string) string) (settings, 
 		Host:   strings.TrimSpace(data.Host.ValueString()),
 	}
 
+	keySource := "api_key"
 	if cfg.APIKey == "" {
-		cfg.APIKey = firstEnv(getenv, envAPIKey, envCLIAPIKey)
+		cfg.APIKey, keySource = firstEnv(getenv, envAPIKey, envCLIAPIKey)
 	}
-	if cfg.APIKey == "" {
+	switch {
+	case cfg.APIKey == "":
 		diags.AddAttributeError(
 			path.Root("api_key"),
 			"Missing KeeperHub API key",
 			"Set api_key in the provider configuration, or the "+envAPIKey+" or "+envCLIAPIKey+
 				" environment variable.",
 		)
+	case !httpguts.ValidHeaderFieldValue(cfg.APIKey):
+		diags.AddAttributeError(path.Root("api_key"), "Invalid KeeperHub API key", unsendable(keySource))
 	}
 
 	if cfg.Host == "" {
-		cfg.Host = firstEnv(getenv, envHost, envCLIHost)
+		cfg.Host, _ = firstEnv(getenv, envHost, envCLIHost)
 	}
 	if cfg.Host == "" {
 		cfg.Host = keeperhub.DefaultHost
@@ -224,6 +232,15 @@ func resolveSettings(data providerModel, getenv func(string) string) (settings, 
 	headers := make(map[string]string, len(data.Headers.Elements()))
 	seen := make(map[string]string, len(data.Headers.Elements()))
 	for name, value := range data.Headers.Elements() {
+		if !httpguts.ValidHeaderFieldName(name) {
+			diags.AddAttributeError(
+				path.Root("headers").AtMapKey(name),
+				"Invalid header name",
+				fmt.Sprintf("Header name %q is not a valid HTTP header name: use letters, digits and "+
+					"symbols such as - and _, with no spaces, colons or line breaks.", name),
+			)
+			continue
+		}
 		str, ok := value.(types.String)
 		if !ok || str.IsNull() {
 			diags.AddAttributeError(
@@ -242,6 +259,10 @@ func resolveSettings(data providerModel, getenv func(string) string) (settings, 
 			)
 			continue
 		}
+		if !httpguts.ValidHeaderFieldValue(value) {
+			diags.AddAttributeError(path.Root("headers").AtMapKey(name), "Invalid header value", unsendable("Header "+name))
+			continue
+		}
 		// MergeHeaders keeps only one of two names that differ in case, so they are refused here.
 		if dup, ok := seen[strings.ToLower(name)]; ok {
 			first, second := min(dup, name), max(dup, name)
@@ -255,7 +276,13 @@ func resolveSettings(data providerModel, getenv func(string) string) (settings, 
 		seen[strings.ToLower(name)] = name
 		headers[name] = value
 	}
-	cfg.Headers = keeperhub.MergeHeaders(keeperhub.MergeCloudflareAccessEnv(accessEnv(getenv), nil), headers)
+	access := accessEnv(getenv)
+	for _, name := range slices.Sorted(maps.Keys(accessEnvNames)) {
+		if !httpguts.ValidHeaderFieldValue(access(name)) {
+			diags.AddError("Invalid Cloudflare Access variable", unsendable(envAccessPrefix+name))
+		}
+	}
+	cfg.Headers = keeperhub.MergeHeaders(keeperhub.MergeCloudflareAccessEnv(access, nil), headers)
 
 	return cfg, diags
 }
@@ -286,14 +313,21 @@ func isLoopback(hostname string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// firstEnv returns the first value among the named variables that is not blank, with surrounding whitespace removed.
-func firstEnv(getenv func(string) string, names ...string) string {
+// firstEnv returns the first value among the named variables that is not blank, with surrounding
+// whitespace removed, and the name of the variable it came from.
+func firstEnv(getenv func(string) string, names ...string) (string, string) {
 	for _, name := range names {
 		if v := strings.TrimSpace(getenv(name)); v != "" {
-			return v
+			return v, name
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// unsendable explains that the value of source cannot go in an HTTP header, without repeating it.
+func unsendable(source string) string {
+	return source + " contains a character that is not allowed in an HTTP header, such as a line " +
+		"break or another control character inside it. The value is not shown, since it may be a secret."
 }
 
 // accessEnv lets the SDK's Cloudflare Access lookup read only the provider's namespaced variables, trimmed.

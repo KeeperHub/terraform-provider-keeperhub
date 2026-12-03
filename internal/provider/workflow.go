@@ -27,7 +27,7 @@ const (
 	descWorkflowDefinition     = "The workflow graph as JSON: an object with `nodes` and `edges` arrays."
 	descWorkflowETag           = "Version of the workflow on the server."
 	descWorkflowContentHash    = "Server-side hash of the workflow definition."
-	descWorkflowType           = "Kind of workflow, derived by the server from its trigger."
+	descWorkflowType           = "Whether the workflow writes on chain, `read` or `write`, as the server derives it from its actions."
 	descWorkflowCreatedAt      = "When the workflow was created, in RFC 3339 format."
 	descWorkflowUpdatedAt      = "When the workflow was last changed, in RFC 3339 format."
 	descWorkflowDisabledReason = "Why the server turned the workflow off, such as `failure_alert`, or null."
@@ -115,7 +115,7 @@ func (m *workflowModel) copyServerFields(other *workflowModel) {
 
 // workflowMatches reports whether the server's workflow already is what in and key ask for.
 func workflowMatches(w *keeperhub.Workflow, key string, in keeperhub.WorkflowInput) bool {
-	if w.Key == nil || *w.Key != key || w.Name != in.Name || w.Enabled != in.Enabled ||
+	if w.Meta.DeletedAt != nil || w.Key == nil || *w.Key != key || w.Name != in.Name || w.Enabled != in.Enabled ||
 		!equalStringPtr(w.Description, in.Description) || !equalStringPtr(w.ProjectID, in.ProjectID) ||
 		!equalStringPtr(w.TagID, in.TagID) {
 		return false

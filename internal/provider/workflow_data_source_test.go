@@ -23,7 +23,7 @@ func TestWorkflowDataSource(t *testing.T) {
 			statecheck.ExpectKnownValue(addr, tfjsonpath.New("name"), knownvalue.StringExact("Low balance")),
 			statecheck.ExpectKnownValue(addr, tfjsonpath.New("enabled"), knownvalue.Bool(false)),
 			statecheck.ExpectKnownValue(addr, tfjsonpath.New("project_id"), knownvalue.Null()),
-			statecheck.ExpectKnownValue(addr, tfjsonpath.New("workflow_type"), knownvalue.StringExact("manual")),
+			statecheck.ExpectKnownValue(addr, tfjsonpath.New("workflow_type"), knownvalue.StringExact("read")),
 			statecheck.ExpectKnownValue(addr, tfjsonpath.New("etag"), knownvalue.StringRegexp(regexp.MustCompile(`^".+"$`))),
 			statecheck.ExpectKnownValue(addr, tfjsonpath.New("definition"), knownvalue.StringRegexp(regexp.MustCompile(`"condition-1"`))),
 		}

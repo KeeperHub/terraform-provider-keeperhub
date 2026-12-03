@@ -43,4 +43,4 @@ output "low_balance_enabled" {
 - `project_id` (String) ID of the project the workflow belongs to.
 - `tag_id` (String) ID of the tag on the workflow.
 - `updated_at` (String) When the workflow was last changed, in RFC 3339 format.
-- `workflow_type` (String) Kind of workflow, derived by the server from its trigger.
+- `workflow_type` (String) Whether the workflow writes on chain, `read` or `write`, as the server derives it from its actions.

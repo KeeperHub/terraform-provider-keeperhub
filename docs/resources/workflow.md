@@ -105,13 +105,24 @@ Two definitions are the same when their nodes have the same `id`, `type` and `da
 editor-only keys never cause a difference, so moving nodes around in the editor or reformatting
 the file leaves the plan empty.
 
-Each plan sends the definition to KeeperHub to be checked without saving it. When the plan
-creates or changes the workflow, a value KeeperHub would rewrite or refuse fails the plan with an
-error on `definition` that names the JSON path, the reason and the expected value. When the plan
-leaves the workflow as it is, the same findings are warnings: the stored workflow keeps running,
-and the next change to it fails until the definition is fixed. Deprecated actions are always
-reported as warnings. A number too large for KeeperHub to store, such as `1e400`, is refused
-before anything is sent.
+Each plan sends the definition to KeeperHub to be checked without saving it. KeeperHub stores
+every definition in a canonical form, so the check finds two kinds of problems:
+
+- A value KeeperHub would rewrite or refuse, such as an unknown condition operator. The message
+  names the JSON path, the reason and the expected value.
+- A value KeeperHub would add, such as a missing node `label` or a missing condition group or
+  rule `id`. The stored workflow would then never match the file. The message lists each path and,
+  for a small workflow, shows the canonical form to copy into the file.
+
+When the plan creates or changes the workflow, these fail the plan with an error on `definition`.
+When the plan leaves the workflow as it is, they are warnings: the stored workflow keeps running,
+and the next change to it fails until the file is fixed. Deprecated actions are always reported
+as warnings. A number too large for KeeperHub to store, such as `1e400`, is refused before
+anything is sent.
+
+The check needs an API key that can write workflows. With a read-only key, the plan shows a
+warning that the definition could not be checked, and KeeperHub checks it when the change is
+applied.
 
 Nodes that use an integration, such as a wallet or a messaging service, reference it by its ID in
 the node's configuration (`integrationId`). Credentials stay in KeeperHub and never belong in the
@@ -187,7 +198,7 @@ to delete the history too.
 - `etag` (String) Version of the workflow on the server. Sent as If-Match with every write, so a change made outside Terraform is never overwritten.
 - `id` (String) KeeperHub identifier of the workflow.
 - `updated_at` (String) When the workflow was last changed, in RFC 3339 format.
-- `workflow_type` (String) Kind of workflow, derived by the server from its trigger.
+- `workflow_type` (String) Whether the workflow writes on chain, `read` or `write`, as the server derives it from its actions.
 
 ## Import
 

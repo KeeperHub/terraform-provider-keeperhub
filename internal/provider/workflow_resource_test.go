@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -218,7 +219,7 @@ func TestWorkflowResourceLifecycle(t *testing.T) {
 					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("key"), knownvalue.StringExact(testWorkflowKey)),
 					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("enabled"), knownvalue.Bool(false)),
 					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("description"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("workflow_type"), knownvalue.StringExact("manual")),
+					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("workflow_type"), knownvalue.StringExact("read")),
 					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("disabled_reason"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("etag"), knownvalue.StringRegexp(regexp.MustCompile(`^"[0-9a-f]{16}-\d+"$`))),
 					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("definition"), knownvalue.StringExact(baseDefinition()+"\n")),
@@ -287,7 +288,7 @@ func TestWorkflowResourceDrift(t *testing.T) {
 			{Config: config},
 			{
 				PreConfig: func() {
-					srv.workflows.mutate(t, testWorkflowKey, setDefinition(definitionWith("5", "<", "web3/check-balance")))
+					srv.workflows.mutate(t, setDefinition(definitionWith("5", "<", "web3/check-balance")))
 				},
 				Config: config,
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
@@ -310,7 +311,7 @@ func TestWorkflowResourceConflict(t *testing.T) {
 			{Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))},
 			{
 				PreConfig: func() {
-					srv.workflows.onNextWrite(t, testWorkflowKey, func(wf *fakeWorkflow) {
+					srv.workflows.onNextWrite(t, func(wf *fakeWorkflow) {
 						wf.Name, wf.Description = "Low balance v2", &edited
 					})
 				},
@@ -335,7 +336,7 @@ func TestWorkflowResourceConflictAlreadyApplied(t *testing.T) {
 			{Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))},
 			{
 				PreConfig: func() {
-					srv.workflows.onNextWrite(t, testWorkflowKey, func(wf *fakeWorkflow) { wf.Name = "Low balance v2" })
+					srv.workflows.onNextWrite(t, func(wf *fakeWorkflow) { wf.Name = "Low balance v2" })
 				},
 				Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance v2", baseDefinition(), "")),
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -425,7 +426,7 @@ func TestWorkflowResourceKeyChangedOutside(t *testing.T) {
 			{
 				PreConfig: func() {
 					other := "acme/renamed-in-ui"
-					srv.workflows.mutate(t, testWorkflowKey, func(wf *fakeWorkflow) { wf.Key = &other })
+					srv.workflows.mutate(t, func(wf *fakeWorkflow) { wf.Key = &other })
 				},
 				Config: config,
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{
@@ -868,9 +869,11 @@ func TestWorkflowModifyPlanWarnings(t *testing.T) {
 func TestWorkflowModifyPlanIssuesBlockOnlyWrites(t *testing.T) {
 	t.Parallel()
 	srv := newFakeServer(t)
-	srv.workflows.seed(t, testWorkflowKey, "Low balance", definitionWith("1", "==", "web3/check-balance"))
+	srv.workflows.seed(t, testWorkflowKey, "Low balance", baseDefinition())
 	h := newHarness(t, srv)
 	prior := h.stored(testWorkflowKey)
+	// The stored definition predates a check the server now applies.
+	prior.Definition = newDefinitionValue(definitionWith("1", "==", "web3/check-balance"))
 
 	unchanged := prior
 	resp := h.modifyPlan(unchanged, &prior)
@@ -951,6 +954,381 @@ func TestWorkflowUpdateRenameThenFailedPut(t *testing.T) {
 	}
 	if live := srv.workflows.live(renamed); live == nil || live.ID != prior.ID.ValueString() {
 		t.Fatalf("live workflow = %+v, want the original one under the new key", live)
+	}
+}
+
+func (h *harness) delete(prior workflowResourceModel) diag.Diagnostics {
+	h.t.Helper()
+	state := tfsdk.State{Schema: h.schema.Schema, Raw: h.raw(&prior)}
+	resp := resource.DeleteResponse{State: state}
+	h.r.Delete(context.Background(), resource.DeleteRequest{State: state}, &resp)
+	return resp.Diagnostics
+}
+
+// incompleteDefinition leaves out a label and the condition's group and rule ids, which the
+// server fills in when it saves.
+func incompleteDefinition() string {
+	return strings.NewReplacer(`"label": "Every hour",`, "", `"id": "g1", `, "", `{"id": "r1", `, "{").Replace(baseDefinition())
+}
+
+func TestWorkflowResourceDefinitionTheServerCompletes(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{
+				Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", incompleteDefinition(), "")),
+				ExpectError: regexp.MustCompile(`(?s)KeeperHub would not save this workflow definition.*completes this definition.*` +
+					`nodes\[0\]\.data\.label \(added\).*conditionConfig\.group\.id \(added\).*rules\[0\]\.id\s+\(added\).*` +
+					`Canonical form:.*"condition-1-g0-r0"`),
+			},
+		},
+	})
+
+	if n := len(srv.puts("/api/workflows/by-key/" + testWorkflowKey)); n != 0 {
+		t.Fatalf("an incomplete definition was sent %d times, want never", n)
+	}
+}
+
+func TestWorkflowModifyPlanCompletionWarnsWithoutWrite(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	srv.workflows.seed(t, testWorkflowKey, "Low balance", baseDefinition())
+	h := newHarness(t, srv)
+	prior := h.stored(testWorkflowKey)
+	prior.Definition = newDefinitionValue(incompleteDefinition())
+
+	resp := h.modifyPlan(prior, &prior)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("a plan without a write failed: %s", errorDetails(resp.Diagnostics))
+	}
+	if w := resp.Diagnostics.Warnings(); len(w) != 1 || !strings.Contains(w[0].Detail(), "nodes[0].data.label (added)") {
+		t.Fatalf("warnings = %v, want the completion as a warning", w)
+	}
+}
+
+func TestWorkflowResourceTypeFollowsActions(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{
+				Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), "")),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("workflow_type"), knownvalue.StringExact("read")),
+				},
+			},
+			{
+				Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", definitionWith("1", "<", "web3/write-contract"), "")),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectUnknownValue(testWorkflowAddr, tfjsonpath.New("workflow_type"))},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("workflow_type"), knownvalue.StringExact("write")),
+				},
+			},
+		},
+	})
+}
+
+func TestWorkflowDeleteChecksTheKeyStillBelongsToState(t *testing.T) {
+	t.Parallel()
+	other := "acme/other"
+	cases := map[string]struct {
+		outside       func(*testing.T, *fakeWorkflows)
+		wantError     string
+		wantDelete    bool
+		otherHoldsKey bool
+	}{
+		"key moved to another workflow": {
+			outside: func(t *testing.T, f *fakeWorkflows) {
+				f.mutate(t, func(wf *fakeWorkflow) { wf.Key = &other })
+				f.seed(t, testWorkflowKey, "Someone else's", baseDefinition())
+			},
+			wantError:     `now has the key "acme/other"`,
+			otherHoldsKey: true,
+		},
+		"key cleared, nobody holds it": {
+			outside: func(t *testing.T, f *fakeWorkflows) {
+				f.mutate(t, func(wf *fakeWorkflow) { wf.Key = nil })
+			},
+			wantError: "now has no key",
+		},
+		"deleted, key reused": {
+			outside: func(t *testing.T, f *fakeWorkflows) {
+				f.deleteOutside(t, testWorkflowKey, false)
+				f.seed(t, testWorkflowKey, "Someone else's", baseDefinition())
+			},
+			otherHoldsKey: true,
+		},
+		"row gone": {
+			outside: func(t *testing.T, f *fakeWorkflows) { f.deleteOutside(t, testWorkflowKey, true) },
+		},
+		"deleted while the request was in flight": {
+			outside: func(t *testing.T, f *fakeWorkflows) {
+				f.onNextWrite(t, func(wf *fakeWorkflow) {
+					now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+					wf.DeletedAt = &now
+				})
+			},
+		},
+		"still ours": {
+			outside:    func(*testing.T, *fakeWorkflows) {},
+			wantDelete: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newFakeServer(t)
+			srv.workflows.seed(t, testWorkflowKey, "Low balance", baseDefinition())
+			h := newHarness(t, srv)
+			prior := h.stored(testWorkflowKey)
+			tc.outside(t, &srv.workflows)
+
+			diags := h.delete(prior)
+			if tc.wantError != "" {
+				if !strings.Contains(errorDetails(diags), tc.wantError) {
+					t.Fatalf("errors = %q, want %q", errorDetails(diags), tc.wantError)
+				}
+			} else if diags.HasError() {
+				t.Fatalf("unexpected errors: %s", errorDetails(diags))
+			}
+			if live := srv.workflows.live(testWorkflowKey); tc.otherHoldsKey && (live == nil || live.ID == prior.ID.ValueString()) {
+				t.Fatalf("the workflow that took the key is gone: %+v", live)
+			}
+			calls := srv.workflows.deleteCalls()
+			if tc.wantDelete != (len(calls) == 1) {
+				t.Fatalf("deletes = %+v, want a delete only when the key is still ours", calls)
+			}
+		})
+	}
+}
+
+func TestWorkflowDeleteWithoutKey(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	srv.workflows.seed(t, testWorkflowKey, "Low balance", baseDefinition())
+	h := newHarness(t, srv)
+	prior := h.stored(testWorkflowKey)
+	prior.Key = types.StringNull()
+
+	if got := errorDetails(h.delete(prior)); !strings.Contains(got, "has no key on KeeperHub") {
+		t.Fatalf("errors = %q, want the no-key explanation", got)
+	}
+	if calls := srv.workflows.deleteCalls(); len(calls) != 0 {
+		t.Fatalf("deletes = %+v, want none", calls)
+	}
+}
+
+func TestRequireWorkflowKeysCachesFailures(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	srv.workflows.failOpenAPI(http.StatusForbidden)
+	pd := configured(t, keyAndHost(srv.URL), emptyEnv)
+
+	for range 3 {
+		var diags diag.Diagnostics
+		if pd.requireWorkflowKeys(context.Background(), &diags) {
+			t.Fatal("workflow keys reported supported after a failed check")
+		}
+		if !strings.Contains(errorDetails(diags), "Unable to check the KeeperHub server's features") {
+			t.Fatalf("errors = %q", errorDetails(diags))
+		}
+	}
+	if n := srv.countPath("/api/openapi"); n != 1 {
+		t.Fatalf("fetched the API description %d times, want once", n)
+	}
+}
+
+func TestWorkflowResourceConflictWithDeletedWorkflow(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))},
+			{
+				PreConfig: func() {
+					srv.workflows.onNextWrite(t, func(wf *fakeWorkflow) {
+						now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+						wf.Name, wf.DeletedAt = "Low balance v2", &now
+					})
+				},
+				Config:      workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance v2", baseDefinition(), "")),
+				ExpectError: regexp.MustCompile(`(?s)changed outside Terraform\s+since the last refresh`),
+			},
+		},
+	})
+}
+
+func TestWorkflowMatches(t *testing.T) {
+	t.Parallel()
+	def := mustDefinition(t, baseDefinition())
+	key := testWorkflowKey
+	description := "d"
+	in := keeperhub.WorkflowInput{Name: "n", Description: &description, Nodes: def.Nodes, Edges: def.Edges}
+	matching := func() *keeperhub.Workflow {
+		k := key
+		d := description
+		return &keeperhub.Workflow{Key: &k, Name: "n", Description: &d, Nodes: def.Nodes, Edges: def.Edges}
+	}
+	other := mustDefinition(t, definitionWith("9", "<", "web3/check-balance"))
+	deleted := "2026-06-01T00:00:00Z"
+	cases := map[string]struct {
+		change func(*keeperhub.Workflow)
+		want   bool
+	}{
+		"same":        {change: func(*keeperhub.Workflow) {}, want: true},
+		"other key":   {change: func(w *keeperhub.Workflow) { k := "acme/x"; w.Key = &k }},
+		"no key":      {change: func(w *keeperhub.Workflow) { w.Key = nil }},
+		"definition":  {change: func(w *keeperhub.Workflow) { w.Nodes = other.Nodes }},
+		"description": {change: func(w *keeperhub.Workflow) { w.Description = nil }},
+		"deleted":     {change: func(w *keeperhub.Workflow) { w.Meta.DeletedAt = &deleted }},
+	}
+	for name, tc := range cases {
+		w := matching()
+		tc.change(w)
+		if got := workflowMatches(w, key, in); got != tc.want {
+			t.Errorf("%s: workflowMatches = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestSameDesiredState(t *testing.T) {
+	t.Parallel()
+	base := plannedWorkflow(baseDefinition())
+	cases := map[string]func(*workflowResourceModel){
+		"key":         func(m *workflowResourceModel) { m.Key = types.StringValue("acme/x") },
+		"name":        func(m *workflowResourceModel) { m.Name = types.StringValue("x") },
+		"description": func(m *workflowResourceModel) { m.Description = types.StringValue("x") },
+		"enabled":     func(m *workflowResourceModel) { m.Enabled = types.BoolValue(true) },
+		"project_id":  func(m *workflowResourceModel) { m.ProjectID = types.StringValue("prj_1") },
+		"tag_id":      func(m *workflowResourceModel) { m.TagID = types.StringValue("tag_1") },
+		"definition": func(m *workflowResourceModel) {
+			m.Definition = newDefinitionValue(definitionWith("9", "<", "web3/check-balance"))
+		},
+	}
+	moved := base
+	moved.Definition = newDefinitionValue(testDefinitionMoved)
+	moved.PurgeHistoryOnDestroy = types.BoolValue(true)
+	if !moved.sameDesiredState(&base.workflowModel) {
+		t.Fatal("a moved definition and a Terraform-only setting count as a server change")
+	}
+	for name, change := range cases {
+		changed := base
+		change(&changed)
+		if changed.sameDesiredState(&base.workflowModel) {
+			t.Errorf("a %s change was not noticed", name)
+		}
+	}
+}
+
+func mustDefinition(t *testing.T, text string) keeperhub.WorkflowDefinition {
+	t.Helper()
+	def, err := parseDefinition(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return def
+}
+
+func TestWorkflowModifyPlanRefusalWithoutIssues(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+
+	resp := newHarness(t, srv).modifyPlan(plannedWorkflow(definitionWith("1", "<", fakeRefusedValue)), nil)
+	if got := errorDetails(resp.Diagnostics); !strings.Contains(got, "invalid without naming an issue") {
+		t.Fatalf("errors = %q, want the refusal", got)
+	}
+}
+
+func TestWorkflowModifyPlanSendsEnabledAndKey(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	model := plannedWorkflow(baseDefinition())
+	model.Enabled = types.BoolValue(true)
+
+	if resp := newHarness(t, srv).modifyPlan(model, nil); resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected errors: %s", errorDetails(resp.Diagnostics))
+	}
+	bodies := srv.workflows.canonicalizeRequests()
+	if len(bodies) != 1 || string(bodies[0]["enabled"]) != "true" || string(bodies[0]["key"]) != `"`+testWorkflowKey+`"` {
+		t.Fatalf("canonicalize bodies = %v, want enabled true and the key", bodies)
+	}
+}
+
+func TestWorkflowModifyPlanWithReadOnlyKey(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		srv := newFakeServer(t)
+		srv.workflows.failCanonicalize(status)
+
+		resp := newHarness(t, srv).modifyPlan(plannedWorkflow(baseDefinition()), nil)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("HTTP %d failed the plan: %s", status, errorDetails(resp.Diagnostics))
+		}
+		w := resp.Diagnostics.Warnings()
+		if len(w) != 1 || !strings.Contains(w[0].Detail(), "could not validate the definition with this API key") {
+			t.Fatalf("HTTP %d: warnings = %v, want one", status, w)
+		}
+	}
+}
+
+func TestWorkflowResourceReadOnlyKeyStillApplies(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	srv.workflows.failCanonicalize(http.StatusForbidden)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))},
+		},
+	})
+}
+
+func TestWorkflowResourceRenameToTakenKey(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	taken := "acme/taken"
+	srv.workflows.seed(t, taken, "Someone else's", baseDefinition())
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))},
+			{
+				Config:      workflowConfig(srv.URL, workflowHCL(taken, "Low balance", baseDefinition(), "")),
+				ExpectError: regexp.MustCompile(`(?s)Another KeeperHub workflow already holds this key`),
+			},
+		},
+	})
+}
+
+func TestWorkflowResourceImportInvalidKey(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{
+				Config:        workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), "")),
+				ResourceName:  testWorkflowAddr,
+				ImportState:   true,
+				ImportStateId: "Not A Key",
+				ExpectError:   regexp.MustCompile(`(?s)Invalid import ID.*Import a workflow by its key`),
+			},
+		},
+	})
+	if n := len(srv.recorded()); n != 0 {
+		t.Fatalf("an invalid import ID reached the server %d times", n)
 	}
 }
 

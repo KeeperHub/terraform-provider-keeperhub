@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -108,9 +110,8 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Computed:    true,
 			},
 			"workflow_type": schema.StringAttribute{
-				Description:   descWorkflowType,
-				Computed:      true,
-				PlanModifiers: keepState,
+				Description: descWorkflowType,
+				Computed:    true,
 			},
 			"created_at": schema.StringAttribute{
 				Description:   descWorkflowCreatedAt,
@@ -193,6 +194,12 @@ func (r *workflowResource) checkDefinition(ctx context.Context, plan *workflowRe
 		in.Key = plan.Key.ValueStringPointer()
 	}
 	result, err := r.data.Client.CanonicalizeWorkflow(ctx, in)
+	if keeperhub.IsUnauthorized(err) || isForbidden(err) {
+		resp.Diagnostics.AddAttributeWarning(path.Root("definition"), "Workflow definition not checked",
+			"Terraform could not validate the definition with this API key, which may only read; it is "+
+				"checked on apply.")
+		return
+	}
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to check the workflow definition", err,
 			"KeeperHub has no definition check endpoint here. Check that host points at a KeeperHub server.")
@@ -214,6 +221,11 @@ func (r *workflowResource) checkDefinition(ctx context.Context, plan *workflowRe
 	}
 	if !result.Valid && len(result.Issues) == 0 {
 		refuse("The server reported the definition as invalid without naming an issue.")
+	}
+	if result.Valid {
+		if detail := describeCompletion(def, result.Canonical); detail != "" {
+			refuse(detail)
+		}
 	}
 	for _, warning := range result.Warnings {
 		resp.Diagnostics.AddAttributeWarning(path.Root("definition"),
@@ -382,8 +394,9 @@ func (r *workflowResource) Delete(ctx context.Context, req resource.DeleteReques
 	if resp.Diagnostics.HasError() || !r.data.requireWorkflowKeys(ctx, &resp.Diagnostics) {
 		return
 	}
+	const summary = "Unable to delete the KeeperHub workflow"
 	if state.Key.IsNull() {
-		resp.Diagnostics.AddAttributeError(path.Root("key"), "Unable to delete the KeeperHub workflow",
+		resp.Diagnostics.AddAttributeError(path.Root("key"), summary,
 			"The workflow has no key on KeeperHub, so Terraform cannot delete it by key. Give it a key "+
 				"again with terraform apply, or delete it in KeeperHub and run terraform state rm.")
 		return
@@ -392,9 +405,36 @@ func (r *workflowResource) Delete(ctx context.Context, req resource.DeleteReques
 	ctx, cancel := context.WithTimeout(ctx, r.data.WriteTimeout)
 	defer cancel()
 
-	err := r.data.Client.DeleteWorkflowByKey(ctx, state.Key.ValueString(), state.PurgeHistoryOnDestroy.ValueBool())
+	// State can be stale (a saved plan, -refresh=false), so the key must still name this workflow.
+	id, key := state.ID.ValueString(), state.Key.ValueString()
+	holder, err := r.data.Client.GetWorkflowByKey(ctx, key)
 	if err != nil && !keeperhub.IsNotFound(err) {
-		addAPIError(&resp.Diagnostics, "Unable to delete the KeeperHub workflow", err, "")
+		addAPIError(&resp.Diagnostics, summary, err, "")
+		return
+	}
+	if err != nil || holder.Meta.ID != id {
+		own, err := r.data.Client.GetWorkflow(ctx, id)
+		switch {
+		case keeperhub.IsNotFound(err) || (err == nil && own.Meta.DeletedAt != nil):
+			return
+		case err != nil:
+			addAPIError(&resp.Diagnostics, summary, err, "")
+		default:
+			current := "no key"
+			if own.Key != nil {
+				current = fmt.Sprintf("the key %q", *own.Key)
+			}
+			resp.Diagnostics.AddAttributeError(path.Root("key"), summary, fmt.Sprintf(
+				"The workflow now has %s on KeeperHub, so Terraform did not delete by the key %q it last "+
+					"read, which may belong to another workflow. Run terraform apply -refresh-only, then "+
+					"destroy again.", current, key))
+		}
+		return
+	}
+
+	err = r.data.Client.DeleteWorkflowByKey(ctx, key, state.PurgeHistoryOnDestroy.ValueBool())
+	if err != nil && !keeperhub.IsNotFound(err) {
+		addAPIError(&resp.Diagnostics, summary, err, "")
 	}
 }
 
@@ -430,6 +470,12 @@ func (r *workflowResource) ImportState(ctx context.Context, req resource.ImportS
 	}
 	state.PurgeHistoryOnDestroy = types.BoolValue(false)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// isForbidden reports whether err is a 403, such as an API key without write access.
+func isForbidden(err error) bool {
+	var apiErr *keeperhub.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden
 }
 
 // addPutWarnings surfaces the warnings a PUT by key returned.

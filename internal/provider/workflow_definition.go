@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -158,4 +161,116 @@ func definitionText(nodes, edges json.RawMessage) (string, error) {
 		return "", fmt.Errorf("the server returned a definition that is not valid JSON: %w", err)
 	}
 	return string(bytes.TrimSpace(buf.Bytes())), nil
+}
+
+// maxQuotedCanonical bounds the canonical definition quoted in a diagnostic.
+const maxQuotedCanonical = 4 << 10
+
+// describeCompletion explains what the server adds or changes when it saves def, or returns ""
+// when the stored definition would be the same. A definition the server completes never matches
+// what it stores, so every plan after it would show a change.
+func describeCompletion(def, canonical keeperhub.WorkflowDefinition) string {
+	if equal, err := keeperhub.EqualDefinitions(def, canonical); err != nil || equal {
+		return ""
+	}
+	detail := "KeeperHub completes this definition when it saves it, so what it stores would differ " +
+		"from the file and every later plan would show a change. Add these to the file, or copy the " +
+		"canonical form: " + strings.Join(definitionDifferences(def, canonical), ", ") + "."
+	if text, err := definitionText(canonical.Nodes, canonical.Edges); err == nil && len(text) <= maxQuotedCanonical {
+		detail += "\n\nCanonical form:\n" + text
+	}
+	return detail
+}
+
+// definitionDifferences lists, for a diagnostic, the paths where canonical differs from sent
+// among the values definition equality compares.
+func definitionDifferences(sent, canonical keeperhub.WorkflowDefinition) []string {
+	var out []string
+	diffItems("nodes", sent.Nodes, canonical.Nodes, []string{"id", "type", "data"}, true, &out)
+	diffItems("edges", sent.Edges, canonical.Edges,
+		[]string{"id", "source", "target", "sourceHandle", "targetHandle", "data"}, false, &out)
+	return out
+}
+
+func diffItems(path string, sentRaw, canonicalRaw json.RawMessage, keys []string, dropStatus bool, out *[]string) {
+	var sent, canonical []map[string]any
+	_ = json.Unmarshal(sentRaw, &sent)
+	_ = json.Unmarshal(canonicalRaw, &canonical)
+	for i := range max(len(sent), len(canonical)) {
+		item := fmt.Sprintf("%s[%d]", path, i)
+		switch {
+		case i >= len(sent):
+			*out = append(*out, item+" (added)")
+		case i >= len(canonical):
+			*out = append(*out, item+" (removed)")
+		default:
+			for _, key := range keys {
+				a, aok := sent[i][key]
+				b, bok := canonical[i][key]
+				if key == "data" && dropStatus {
+					a, b = withoutStatus(a), withoutStatus(b)
+				}
+				diffValues(item+"."+key, a, aok, b, bok, out)
+			}
+		}
+	}
+}
+
+func withoutStatus(v any) any {
+	data, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	trimmed := make(map[string]any, len(data))
+	for k, value := range data {
+		if k != "status" {
+			trimmed[k] = value
+		}
+	}
+	return trimmed
+}
+
+func diffValues(path string, a any, aok bool, b any, bok bool, out *[]string) {
+	switch {
+	case !aok && !bok:
+		return
+	case !aok:
+		*out = append(*out, path+" (added)")
+		return
+	case !bok:
+		*out = append(*out, path+" (removed)")
+		return
+	}
+	am, aIsMap := a.(map[string]any)
+	bm, bIsMap := b.(map[string]any)
+	as, aIsList := a.([]any)
+	bs, bIsList := b.([]any)
+	switch {
+	case aIsMap && bIsMap:
+		keys := slices.Collect(maps.Keys(am))
+		for k := range bm {
+			if _, ok := am[k]; !ok {
+				keys = append(keys, k)
+			}
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			av, aok := am[k]
+			bv, bok := bm[k]
+			diffValues(path+"."+k, av, aok, bv, bok, out)
+		}
+	case aIsList && bIsList:
+		for i := range max(len(as), len(bs)) {
+			var av, bv any
+			if i < len(as) {
+				av = as[i]
+			}
+			if i < len(bs) {
+				bv = bs[i]
+			}
+			diffValues(fmt.Sprintf("%s[%d]", path, i), av, i < len(as), bv, i < len(bs), out)
+		}
+	case !reflect.DeepEqual(a, b):
+		*out = append(*out, path+" (changed)")
+	}
 }

@@ -13,21 +13,19 @@ import (
 // workflowKeysRoute is the OpenAPI path a server lists when it supports workflow keys.
 const workflowKeysRoute = "/api/workflows/by-key/{key}"
 
-// capabilityCheck caches whether the server supports a feature once it is known.
+// capabilityCheck asks the server once per provider configuration and keeps the first answer,
+// including a failure, so a slow or broken server costs one request rather than one per resource.
 type capabilityCheck struct {
-	mu        sync.Mutex
-	known     bool
+	once      sync.Once
 	supported bool
+	failure   diag.Diagnostics
 }
 
 // requireWorkflowKeys reports whether the server has the workflow key routes, adding an error
-// diagnostic when it does not or cannot be asked. The answer is fetched once per configuration.
+// diagnostic when it does not or cannot be asked.
 func (pd *providerData) requireWorkflowKeys(ctx context.Context, diags *diag.Diagnostics) bool {
 	check := &pd.workflowKeys
-	check.mu.Lock()
-	defer check.mu.Unlock()
-
-	if !check.known {
+	check.once.Do(func() {
 		ctx, cancel := context.WithTimeout(ctx, pd.ReadTimeout)
 		defer cancel()
 
@@ -36,22 +34,18 @@ func (pd *providerData) requireWorkflowKeys(ctx context.Context, diags *diag.Dia
 		}
 		_, err := pd.Client.DoJSON(ctx, http.MethodGet, "/api/openapi", nil, &doc)
 		switch {
-		case keeperhub.IsNotFound(err):
-			check.known, check.supported = true, false
-		case err != nil:
-			addAPIError(diags, "Unable to check the KeeperHub server's features", err,
-				"KeeperHub has no API description here. Check that host points at a KeeperHub server.")
-			return false
-		default:
-			_, ok := doc.Paths[workflowKeysRoute]
-			check.known, check.supported = true, ok
+		case err != nil && !keeperhub.IsNotFound(err):
+			addAPIError(&check.failure, "Unable to check the KeeperHub server's features", err, "")
+			return
+		case err == nil:
+			_, check.supported = doc.Paths[workflowKeysRoute]
 		}
-	}
-
-	if !check.supported {
-		diags.AddError("Workflow keys are not supported",
-			"This KeeperHub server does not support workflow keys yet, which keeperhub_workflow needs. "+
-				"Upgrade the server, or point host at one that supports them.")
-	}
+		if !check.supported {
+			check.failure.AddError("Workflow keys are not supported",
+				"This KeeperHub server does not support workflow keys yet, which keeperhub_workflow needs. "+
+					"Upgrade the server, or point host at one that supports them.")
+		}
+	})
+	diags.Append(check.failure...)
 	return check.supported
 }

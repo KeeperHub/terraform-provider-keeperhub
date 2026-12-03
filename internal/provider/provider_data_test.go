@@ -70,6 +70,11 @@ func TestAddAPIError(t *testing.T) {
 			err:  apiErr(412, "", "Precondition Failed", "", ""),
 			want: []string{"changed on KeeperHub", "HTTP 412: Precondition Failed"},
 		},
+		"service unavailable": {
+			err: apiErr(503, "", "WRITE_CONTENTION: another write is in progress", "", "req_503"),
+			want: []string{"KeeperHub is busy and the retries ran out. Try again shortly.",
+				"HTTP 503: WRITE_CONTENTION: another write is in progress", "Request ID: req_503"},
+		},
 		"decode error": {
 			err:  &keeperhub.DecodeError{StatusCode: 200, Err: errors.New("invalid character '<'")},
 			want: []string{"HTTP 200 with a body the provider could not read", "invalid character", "points at a KeeperHub server"},

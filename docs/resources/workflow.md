@@ -161,7 +161,9 @@ resource "keeperhub_workflow" "low_balance" {
 
 Terraform then keeps the value the workflow has. Turning it on or off in the app is not drift,
 and a change to another argument sends the workflow's current value, since every write replaces
-the whole workflow. A new workflow starts disabled, and an imported one stays as it is.
+the whole workflow. A new workflow starts disabled, and an imported one stays as it is. A
+workflow Terraform creates again, after it was deleted outside Terraform or replaced, also starts
+disabled.
 
 Set `enabled` to have Terraform manage it. A workflow turned on or off in the app then shows up
 as a difference, and the next apply puts the configured value back. Removing `enabled` from the

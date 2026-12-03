@@ -28,8 +28,9 @@ type fakeAPI struct {
 	// are not available to it.
 	orgAlertsHidden bool
 	// orgPuts records every organization failure alert save, in order.
-	orgPuts   []keeperhub.OrgFailureAlertsInput
-	workflows []keeperhub.Workflow
+	orgPuts []keeperhub.OrgFailureAlertsInput
+	// userOrganizationID, when set, is the organizationId GET /api/user reports for the API key.
+	userOrganizationID *string
 	// addressBook holds the organization's entries, newest first.
 	addressBook []keeperhub.AddressBookEntry
 	// addressPatches records the body of every address book update, in order.
@@ -154,8 +155,12 @@ func (f *fakeServer) serveAPI(w http.ResponseWriter, r *http.Request) bool {
 		a.serveTags(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/tags"), "/"))
 	case p == "/api/address-book" || strings.HasPrefix(p, "/api/address-book/"):
 		a.serveAddressBook(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/address-book"), "/"))
-	case p == "/api/workflows" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, append([]keeperhub.Workflow{}, a.workflows...))
+	case p == "/api/user" && r.Method == http.MethodGet:
+		user := map[string]any{"id": "user_owner", "name": "Ada", "isAnonymous": false}
+		if a.userOrganizationID != nil {
+			user["organizationId"] = *a.userOrganizationID
+		}
+		writeJSON(w, http.StatusOK, user)
 	case strings.HasPrefix(p, "/api/organizations/") && strings.HasSuffix(p, "/failure-alerts"):
 		a.serveOrgAlerts(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/api/organizations/"), "/failure-alerts"))
 	case strings.HasPrefix(p, "/api/workflows/") && strings.HasSuffix(p, "/failure-alerts"):

@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
@@ -77,9 +79,8 @@ func (r *orgFailureAlertResource) Schema(_ context.Context, _ resource.SchemaReq
 			"the organization already has. Destroying it restores the defaults: 3 failed runs in a " +
 			"row, a 6 hour time limit, a daily reminder, a notice on recovery, email to the owners " +
 			"and no chat or PagerDuty channels. Failure alerts cannot be turned off.\n\n" +
-			"KeeperHub has no endpoint that names the organization of an API key, so the provider " +
-			"reads it from the first project, tag or workflow the key can see. An organization with " +
-			"none of them cannot be managed until one exists.\n\n" +
+			"The provider asks KeeperHub which organization the API key acts in, which needs a " +
+			"KeeperHub version that reports it.\n\n" +
 			"Every change sends the version Terraform last read, so a change made in the app after that " +
 			"read is never overwritten: the apply fails, and a refresh and new plan pick it up.",
 		Attributes: map[string]schema.Attribute{
@@ -282,6 +283,9 @@ func (r *orgFailureAlertResource) Delete(ctx context.Context, req resource.Delet
 	}
 	in, diags := defaults.input(ctx, int(state.Version.ValueInt64()), current)
 	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	if _, err := r.data.Client.UpdateOrgFailureAlerts(ctx, orgID, in); err != nil && !keeperhub.IsNotFound(err) {
 		addAPIError(&resp.Diagnostics, "Unable to reset KeeperHub organization failure alert settings", err, "")
 	}
@@ -297,37 +301,27 @@ func (r *orgFailureAlertResource) ImportState(ctx context.Context, req resource.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 }
 
-// organizationID returns the organization of the API key, or "" after adding a diagnostic.
+// organizationID returns the organization of the API key, or "" after adding an error.
 func (r *orgFailureAlertResource) organizationID(ctx context.Context, diags *diag.Diagnostics) string {
 	const summary = "Unable to find the organization of the API key"
-	projects, err := r.data.Client.ListProjects(ctx)
-	if err != nil {
-		addAPIError(diags, summary, err, "")
+	user, err := r.data.Client.GetCurrentUser(ctx)
+	var apiErr *keeperhub.APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest:
+		diags.AddError(summary, "KeeperHub found no user behind the API key, so it cannot say which "+
+			"organization the key acts in. Create a new API key while signed in to the organization.\n\n"+
+			describeAPIError(apiErr, ""))
+		return ""
+	case err != nil:
+		addAPIError(diags, summary, err,
+			"KeeperHub has no current user endpoint here. Check that host points at a KeeperHub server.")
+		return ""
+	case user.OrganizationID == nil || *user.OrganizationID == "":
+		diags.AddError(summary, "The KeeperHub server does not report the organization of the API key. "+
+			"This resource needs a KeeperHub version that returns organizationId from GET /api/user.")
 		return ""
 	}
-	if len(projects) > 0 {
-		return projects[0].OrganizationID
-	}
-	tags, err := r.data.Client.ListTags(ctx)
-	if err != nil {
-		addAPIError(diags, summary, err, "")
-		return ""
-	}
-	if len(tags) > 0 {
-		return tags[0].OrganizationID
-	}
-	workflows, err := r.data.Client.ListWorkflows(ctx, keeperhub.WorkflowFilter{})
-	if err != nil {
-		addAPIError(diags, summary, err, "")
-		return ""
-	}
-	if len(workflows) > 0 {
-		return workflows[0].Meta.OrganizationID
-	}
-	diags.AddError(summary, "KeeperHub has no endpoint that names the organization of an API key, so "+
-		"the provider reads it from a project, tag or workflow, and this organization has none. Create "+
-		"one, for example with keeperhub_project, and apply again.")
-	return ""
+	return *user.OrganizationID
 }
 
 // save PUTs plan with version, then stores what KeeperHub saved and reports any value it changed.

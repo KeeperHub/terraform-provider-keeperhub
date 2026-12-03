@@ -32,7 +32,8 @@ resource "keeperhub_integration" "pagerduty" {
     euRegion  = "false"
   }
 
-  # Sent on create and whenever the version changes. Raise the version to rotate the token.
+  # Sent on create and whenever the version changes, as the complete set: list every credential
+  # to keep, since one left out is removed. Raise the version to rotate the token.
   secret_config_wo = {
     apiToken = var.pagerduty_api_token
   }
@@ -54,7 +55,7 @@ resource "keeperhub_integration" "pagerduty" {
 
 - `config` (Map of String) Settings of the integration that are not secret, such as a subdomain or a sender address, keyed by the names KeeperHub uses for the type. Every value is a string: the exact values "true" and "false" are sent as booleans, which is how KeeperHub stores a checkbox, and come back as those strings. A key removed from the map is removed on KeeperHub, and a key added in the app is removed on the next apply. A credential placed here is refused after the save, since KeeperHub would not return it; put it in secret_config_wo.
 - `secret_config_wo` (Map of String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Credentials of the integration, such as an API key or a bot token, keyed by the names KeeperHub uses for the type. Write-only: never stored in the state or the plan, and sent only on create and when secret_config_wo_version changes. When it is sent, it is the whole set: a stored credential left out of it is removed, so an empty map removes them all. Removing both attributes leaves the stored credentials as they are. Values must not be empty, and a key may not also be in config. Set it together with secret_config_wo_version.
-- `secret_config_wo_version` (Number) Any number, changed to send secret_config_wo again, for example to rotate a credential. Changing secret_config_wo alone changes nothing on KeeperHub. Set it together with secret_config_wo.
+- `secret_config_wo_version` (Number) Any number, changed to send secret_config_wo again, for example to rotate a credential. Changing secret_config_wo alone changes nothing on KeeperHub. Whenever the version changes, secret_config_wo is sent as the complete set of credentials, so it must list every credential to keep: one left out is removed. After an import, the first apply that sets a version sends the full set the same way. Set it together with secret_config_wo.
 
 ### Read-Only
 
@@ -71,6 +72,7 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 # Integrations are imported by id. Credentials are never read back, so set secret_config_wo
-# and secret_config_wo_version after the import to write them from Terraform.
+# and secret_config_wo_version after the import to write them from Terraform; that first apply
+# sends the complete set, removing any stored credential it does not list.
 terraform import keeperhub_integration.pagerduty int_123
 ```

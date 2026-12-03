@@ -28,12 +28,11 @@ resource "keeperhub_org_failure_alert" "test" {
 `, attrs))
 }
 
-// newOrgServer is a fake server whose organization has a project to learn its id from.
+// newOrgServer is a fake server that reports org_1 as the organization of the API key.
 func newOrgServer(t *testing.T) *fakeServer {
 	srv := newFakeServer(t)
-	srv.mutate(func(a *fakeAPI) {
-		a.projects["proj_seed"] = &keeperhub.ProjectDetail{Project: keeperhub.Project{ID: "proj_seed", Name: "Seed", OrganizationID: "org_1"}}
-	})
+	orgID := "org_1"
+	srv.mutate(func(a *fakeAPI) { a.userOrganizationID = &orgID })
 	return srv
 }
 
@@ -311,44 +310,65 @@ func TestOrgFailureAlertResourceDeleteConflict(t *testing.T) {
 
 func TestOrgFailureAlertResourceOrganizationLookup(t *testing.T) {
 	t.Parallel()
-	cases := map[string]func(a *fakeAPI){
-		"from a tag": func(a *fakeAPI) {
-			a.tags["tag_seed"] = &keeperhub.TagDetail{Tag: keeperhub.Tag{ID: "tag_seed", Name: "Seed", OrganizationID: "org_1"}}
+	empty := ""
+	cases := map[string]struct {
+		seed func(a *fakeAPI)
+		want string
+	}{
+		"not reported": {
+			func(*fakeAPI) {},
+			`(?s)Unable to find the organization of the API key.*does not report the organization.*organizationId from\s+GET\s+/api/user`,
 		},
-		"from a workflow": func(a *fakeAPI) {
-			a.workflows = []keeperhub.Workflow{{Name: "Seed", Meta: keeperhub.WorkflowMeta{ID: "wf_seed", OrganizationID: "org_1"}}}
+		"empty": {
+			func(a *fakeAPI) { a.userOrganizationID = &empty },
+			`(?s)Unable to find the organization of the API key.*does not report the organization`,
+		},
+		"no user behind the key": {
+			func(a *fakeAPI) {
+				a.intercept = func(_ *fakeAPI, w http.ResponseWriter, r *http.Request) bool {
+					if r.URL.Path != "/api/user" {
+						return false
+					}
+					apiErrorReply(w, http.StatusBadRequest, "Auth context missing user. Please recreate the API key.")
+					return true
+				}
+			},
+			`(?s)Unable to find the organization of the API key.*no user behind the API key.*Create a new API\s+key.*HTTP 400: Auth context missing user`,
 		},
 	}
-	for name, seed := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := newFakeServer(t)
-			srv.mutate(seed)
+			srv.mutate(tc.seed)
 			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
 				Steps: []resource.TestStep{{
-					Config: orgAlertConfig(srv.URL, `threshold = 4`),
-					ConfigStateChecks: []statecheck.StateCheck{
-						statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("organization_id"), knownvalue.StringExact("org_1")),
-					},
+					Config:      orgAlertConfig(srv.URL, `threshold = 4`),
+					ExpectError: regexp.MustCompile(tc.want),
 				}},
 			})
+			for _, r := range srv.recorded() {
+				if strings.HasPrefix(r.Path, "/api/organizations/") {
+					t.Fatalf("%s %s was sent without a known organization", r.Method, r.Path)
+				}
+			}
 		})
 	}
 
-	t.Run("nothing to read it from", func(t *testing.T) {
+	t.Run("import", func(t *testing.T) {
 		t.Parallel()
 		srv := newFakeServer(t)
 		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
 			Steps: []resource.TestStep{{
-				Config:      orgAlertConfig(srv.URL, `threshold = 4`),
-				ExpectError: regexp.MustCompile(`(?s)Unable to find the organization of the API key.*project, tag or\s+workflow.*Create\s+one`),
+				Config:        orgAlertConfig(srv.URL, ""),
+				ResourceName:  orgAlertAddr,
+				ImportState:   true,
+				ImportStateId: "organization",
+				ExpectError:   regexp.MustCompile(`(?s)Unable to find the organization of the API key`),
 			}},
 		})
-		if puts := srv.orgPuts(); len(puts) != 0 {
-			t.Fatalf("settings were saved %d times, want none", len(puts))
-		}
 	})
 }
 

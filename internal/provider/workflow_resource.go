@@ -197,7 +197,7 @@ func (r *workflowResource) checkDefinition(ctx context.Context, plan *workflowRe
 	result, err := r.data.Client.CanonicalizeWorkflow(ctx, in)
 	if isForbidden(err) {
 		resp.Diagnostics.AddAttributeWarning(path.Root("definition"), "Workflow definition not checked",
-			"KeeperHub refused the check with HTTP 403: the API key may only read, or an access proxy in "+
+			"The definition check got HTTP 403: the API key may only read, or an access proxy in "+
 				"front of the host refused the request (check headers or the Cloudflare Access settings). "+
 				"The definition is checked on apply.")
 		return

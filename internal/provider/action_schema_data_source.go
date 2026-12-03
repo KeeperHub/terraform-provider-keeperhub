@@ -52,7 +52,7 @@ func (d *actionSchemaDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 			"takes and returns.",
 		Attributes: map[string]schema.Attribute{
 			"action_type": schema.StringAttribute{
-				Description: "Action type to describe, such as web3.read-contract. Matched exactly.",
+				Description: "Action type to describe, such as web3/read-contract. Matched exactly.",
 				Required:    true,
 				Validators:  []validator.String{trimmedText()},
 			},
@@ -106,7 +106,7 @@ func (d *actionSchemaDataSource) Read(ctx context.Context, req datasource.ReadRe
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Unable to read KeeperHub action schema", err,
 			"KeeperHub has no action type named "+actionType+". Action types are matched exactly, "+
-				"such as web3.read-contract.")
+				"such as web3/read-contract.")
 		return
 	}
 

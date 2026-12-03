@@ -69,8 +69,8 @@ func newFakeAPI() fakeAPI {
 			{ID: "int_wallet", Name: "Alerts", Type: "web3", Address: &wallet, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"},
 		},
 		actions: map[string]keeperhub.ActionSchema{
-			"web3.read-contract": {
-				ActionType:     "web3.read-contract",
+			"web3/read-contract": {
+				ActionType:     "web3/read-contract",
 				Label:          "Read Contract",
 				Description:    "Calls a view function",
 				Category:       "Web3",

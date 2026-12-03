@@ -191,7 +191,7 @@ func TestActionSchemaDataSource(t *testing.T) {
 			{
 				Config: withProvider(srv.URL, `
 data "keeperhub_action_schema" "test" {
-  action_type = "web3.read-contract"
+  action_type = "web3/read-contract"
 }
 `),
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -208,10 +208,10 @@ data "keeperhub_action_schema" "test" {
 			{
 				Config: withProvider(srv.URL, `
 data "keeperhub_action_schema" "test" {
-  action_type = "web3.nope"
+  action_type = "web3/nope"
 }
 `),
-				ExpectError: regexp.MustCompile(`(?s)Unable to read KeeperHub action schema.*no action type named\s+web3.nope.*HTTP 404`),
+				ExpectError: regexp.MustCompile(`(?s)Unable to read KeeperHub action schema.*no action type named\s+web3/nope.*HTTP 404`),
 			},
 		},
 	})

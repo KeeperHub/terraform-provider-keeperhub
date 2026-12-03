@@ -107,10 +107,10 @@ make testacc
 ```
 
 Projects, tags, integrations and address book entries the acceptance tests create are named with
-a `tfacc-` prefix and destroyed at the end. The failure alert test needs an existing workflow on that server, named by
-`KEEPERHUB_ACC_WORKFLOW_ID`, and an API key with owner or admin rights; it changes that
-workflow's failure alert settings and resets them to follow the organization when it finishes.
-Without the variable it is skipped. The organization failure alert test overwrites the
+a `tfacc-` prefix and destroyed at the end. The failure alert test needs an existing workflow on
+that server, named by `KEEPERHUB_ACC_WORKFLOW_ID`, and an API key with owner or admin rights; it
+changes that workflow's failure alert settings and resets them to follow the organization when it
+finishes. Without the variable it is skipped. The organization failure alert test overwrites the
 organization's settings and resets them to KeeperHub's defaults, so it runs only with
 `KEEPERHUB_ACC_ORG_FAILURE_ALERT=1` and an owner or admin key.
 

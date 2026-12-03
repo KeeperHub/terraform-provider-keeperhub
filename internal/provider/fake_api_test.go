@@ -36,7 +36,9 @@ type fakeAPI struct {
 	// addressPatches records the body of every address book update, in order.
 	addressPatches []keeperhub.AddressBookInput
 	members        map[string]string
-	integrations   []keeperhub.Integration
+	// unreachable holds the members who cannot receive email.
+	unreachable  map[string]bool
+	integrations []keeperhub.Integration
 	// integrationConfigs holds each integration's stored config, secrets included.
 	integrationConfigs map[string]map[string]any
 	// integrationWrites records the body of every integration create and update, in order.
@@ -592,6 +594,24 @@ func (a *fakeAPI) owners() []string {
 	return ids
 }
 
+// fallbackManagers returns whom KeeperHub emails by default, sorted: the owners who can receive
+// email, else the admins who can, else the owners.
+func (a *fakeAPI) fallbackManagers() []string {
+	for _, role := range []string{"owner", "admin"} {
+		var ids []string
+		for id, r := range a.members {
+			if r == role && !a.unreachable[id] {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			return ids
+		}
+	}
+	return a.owners()
+}
+
 func (a *fakeAPI) serveOrgAlerts(w http.ResponseWriter, r *http.Request, orgID string) {
 	switch {
 	case orgID != "org_1":
@@ -641,7 +661,7 @@ func (a *fakeAPI) saveOrgAlerts(in keeperhub.OrgFailureAlertsInput) (int, string
 	for _, id := range in.RecipientUserIDs {
 		if role, member := a.members[id]; member && !slices.Contains(recipients, id) {
 			recipients = append(recipients, id)
-			manager = manager || role == "owner" || role == "admin"
+			manager = manager || ((role == "owner" || role == "admin") && !a.unreachable[id])
 		}
 	}
 	if len(recipients) == 0 {
@@ -678,11 +698,11 @@ func (a *fakeAPI) orgAlertsView() keeperhub.OrgFailureAlerts {
 	s := a.orgAlerts
 	recipients := s.recipientUserIDs
 	if recipients == nil {
-		recipients = a.owners()
+		recipients = a.fallbackManagers()
 	}
 	members := []keeperhub.FailureAlertMember{}
 	for _, id := range slices.Sorted(maps.Keys(a.members)) {
-		members = append(members, keeperhub.FailureAlertMember{UserID: id, Role: a.members[id], Reachable: true})
+		members = append(members, keeperhub.FailureAlertMember{UserID: id, Role: a.members[id], Reachable: !a.unreachable[id]})
 	}
 	channels := s.channels
 	if channels == nil {
@@ -695,7 +715,7 @@ func (a *fakeAPI) orgAlertsView() keeperhub.OrgFailureAlerts {
 		RemindDaily:          s.remindDaily,
 		NotifyRecovery:       s.notifyRecovery,
 		RecipientUserIDs:     recipients,
-		RecipientsAreDefault: slices.Equal(slices.Sorted(slices.Values(recipients)), a.owners()),
+		RecipientsAreDefault: slices.Equal(slices.Sorted(slices.Values(recipients)), a.fallbackManagers()),
 		Channels:             channels,
 		Members:              members,
 		CanManage:            true,

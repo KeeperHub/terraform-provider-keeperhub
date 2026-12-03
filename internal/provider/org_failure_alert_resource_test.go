@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -608,4 +609,158 @@ resource "keeperhub_org_failure_alert" "test" {
 			},
 		},
 	})
+}
+
+// newOrgServerWithUnreachableOwner adds a second owner who cannot receive email, so KeeperHub's
+// default emails only user_owner while it stores all the owners as that default.
+func newOrgServerWithUnreachableOwner(t *testing.T) *fakeServer {
+	srv := newOrgServer(t)
+	srv.mutate(func(a *fakeAPI) {
+		a.members["user_owner_2"] = "owner"
+		a.unreachable = map[string]bool{"user_owner_2": true}
+	})
+	return srv
+}
+
+func TestOrgFailureAlertResourceDefaultWithUnreachableOwner(t *testing.T) {
+	t.Parallel()
+	srv := newOrgServerWithUnreachableOwner(t)
+	storesDefault := func(*terraform.State) error {
+		if got := srv.orgAlerts().recipientUserIDs; got != nil {
+			return fmt.Errorf("recipients are %v, want KeeperHub's default", got)
+		}
+		return nil
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []resource.TestStep{
+			{
+				// Only the owner who can receive email, which KeeperHub stores as a chosen list.
+				Config: orgAlertConfig(srv.URL, `recipient_user_ids = ["user_owner"]`),
+				Check: func(*terraform.State) error {
+					if got := srv.orgAlerts().recipientUserIDs; !slices.Equal(got, []string{"user_owner"}) {
+						return fmt.Errorf("recipients are %v, want user_owner chosen", got)
+					}
+					return nil
+				},
+			},
+			{
+				// Leaving them out with another change sends the default, not the planned list.
+				Config: orgAlertConfig(srv.URL, `threshold = 4`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{
+							knownvalue.StringExact("user_owner"),
+						})),
+					},
+				},
+				Check: storesDefault,
+			},
+			{
+				// The default follows the second owner once they can receive email.
+				PreConfig: func() { srv.mutate(func(a *fakeAPI) { a.unreachable = nil }) },
+				Config:    orgAlertConfig(srv.URL, `threshold = 4`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{
+						knownvalue.StringExact("user_owner"), knownvalue.StringExact("user_owner_2"),
+					})),
+				},
+			},
+		},
+	})
+}
+
+func TestOrgFailureAlertResourceOwnerAddedBeforeApply(t *testing.T) {
+	t.Parallel()
+	srv := newOrgServer(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []resource.TestStep{
+			{Config: orgAlertConfig(srv.URL, "")},
+			{
+				// A new owner joins right after the refresh, so the apply sees other owners than the plan.
+				PreConfig: func() {
+					srv.mutate(func(a *fakeAPI) {
+						a.intercept = func(api *fakeAPI, w http.ResponseWriter, r *http.Request) bool {
+							if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/organizations/") {
+								return false
+							}
+							writeJSON(w, http.StatusOK, api.orgAlertsView())
+							api.members["user_owner_2"] = "owner"
+							api.intercept = nil
+							return true
+						}
+					})
+				},
+				Config: orgAlertConfig(srv.URL, `threshold = 4`),
+			},
+			{
+				Config: orgAlertConfig(srv.URL, `threshold = 4`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{
+						knownvalue.StringExact("user_owner"), knownvalue.StringExact("user_owner_2"),
+					})),
+				},
+			},
+		},
+	})
+}
+
+func TestOrgFailureAlertResourceAllOwnersWithUnreachableOwner(t *testing.T) {
+	t.Parallel()
+	allOwners := `recipient_user_ids = ["user_owner", "user_owner_2"]`
+
+	t.Run("apply", func(t *testing.T) {
+		t.Parallel()
+		srv := newOrgServerWithUnreachableOwner(t)
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+			Steps: []resource.TestStep{
+				{
+					// KeeperHub stores all the owners as its default and reports only the one it emails.
+					Config: orgAlertConfig(srv.URL, allOwners),
+					ConfigStateChecks: []statecheck.StateCheck{
+						statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{
+							knownvalue.StringExact("user_owner"), knownvalue.StringExact("user_owner_2"),
+						})),
+					},
+				},
+				{
+					Config:           orgAlertConfig(srv.URL, allOwners),
+					ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				},
+			},
+		})
+	})
+
+	for name, attrs := range map[string]string{"import named": allOwners, "import omitted": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newOrgServerWithUnreachableOwner(t)
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+				Steps: []resource.TestStep{
+					{
+						Config:             orgAlertConfig(srv.URL, attrs),
+						ResourceName:       orgAlertAddr,
+						ImportState:        true,
+						ImportStateId:      "organization",
+						ImportStatePersist: true,
+					},
+					{
+						Config:           orgAlertConfig(srv.URL, attrs),
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+					},
+				},
+			})
+		})
+	}
 }

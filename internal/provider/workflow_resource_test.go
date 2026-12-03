@@ -443,7 +443,7 @@ func TestWorkflowResourceWriteContention(t *testing.T) {
 			{
 				PreConfig: func() { srv.workflows.contendPuts(100) },
 				Config:    workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance v2", baseDefinition(), "")),
-				ExpectError: regexp.MustCompile(`(?s)Unable to update the KeeperHub workflow.*KeeperHub returned an error\..*` +
+				ExpectError: regexp.MustCompile(`(?s)Unable to update the KeeperHub workflow.*KeeperHub is busy and the retries ran\s+out\. Try again shortly\..*` +
 					`HTTP 503: WRITE_CONTENTION: Another write to this workflow is in progress\.\s+Try\s+again\s+shortly\..*Request ID: req_503`),
 			},
 			{

@@ -26,7 +26,8 @@ type capabilityCheck struct {
 func (pd *providerData) requireWorkflowKeys(ctx context.Context, diags *diag.Diagnostics) bool {
 	check := &pd.workflowKeys
 	check.once.Do(func() {
-		ctx, cancel := context.WithTimeout(ctx, pd.ReadTimeout)
+		// The answer is shared, so one caller's cancellation must not become everyone's.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pd.ReadTimeout)
 		defer cancel()
 
 		var doc struct {

@@ -36,7 +36,7 @@ type fakeWorkflow struct {
 	TagID       *string
 	Nodes       json.RawMessage
 	Edges       json.RawMessage
-	// WorkflowType is "read" on create and becomes "write" on a later save that has a write action.
+	// WorkflowType becomes "write" on a save that has a write action and otherwise stays as it was.
 	WorkflowType string
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
@@ -62,9 +62,15 @@ type fakeWorkflows struct {
 	withoutKeys bool
 	// withoutOpenAPI also drops the API description.
 	withoutOpenAPI bool
+	// hangOpenAPI, when set, makes /api/openapi never answer until it is closed.
+	hangOpenAPI chan struct{}
 	// openAPIStatus and canonicalizeStatus, when set, make those routes fail with that status.
 	openAPIStatus      int
 	canonicalizeStatus int
+	// getByKeyStatus, when set, makes GET by key fail with that status.
+	getByKeyStatus int
+	// editCanonicalize, when set, edits every canonicalize response before it is sent.
+	editCanonicalize func(map[string]any)
 	// canonicalizeBodies are the request bodies canonicalize received.
 	canonicalizeBodies []map[string]json.RawMessage
 	// beforeWrite, when set, runs once before the next PUT, PATCH or DELETE is handled.
@@ -73,6 +79,14 @@ type fakeWorkflows struct {
 
 // serve handles the workflow routes and reports whether r was one of them.
 func (s *fakeWorkflows) serve(w http.ResponseWriter, r *http.Request) bool {
+	if stop := s.openAPIHang(); stop != nil && r.URL.Path == "/api/openapi" {
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+		return true
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -110,6 +124,10 @@ func (s *fakeWorkflows) serveByKey(w http.ResponseWriter, r *http.Request, key s
 	}
 	switch r.Method {
 	case http.MethodGet:
+		if s.getByKeyStatus != 0 {
+			writeJSON(w, s.getByKeyStatus, map[string]any{"error": "Failed to get workflow"})
+			return
+		}
 		live := s.liveByKey(key)
 		if live == nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "NOT_FOUND"})
@@ -200,7 +218,7 @@ func (s *fakeWorkflows) put(w http.ResponseWriter, r *http.Request, key string) 
 		}
 		s.nextID++
 		desired.ID = fmt.Sprintf("wf_%d", s.nextID)
-		desired.WorkflowType = "read"
+		desired.WorkflowType = fakeWorkflowType(nodes, "read")
 		desired.CreatedAt = s.tick()
 		desired.UpdatedAt = desired.CreatedAt
 		s.store(&desired)
@@ -328,6 +346,19 @@ func (s *fakeWorkflows) serveCanonicalize(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.canonicalizeBodies = append(s.canonicalizeBodies, body)
+	// Like create, an empty definition is checked as the default trigger and action.
+	if isEmptyJSONArray(body["nodes"]) {
+		s.nextID++
+		nodes, edges := fakeSanitize(fakeDefaultNodes(s.nextID))
+		s.sendCanonical(w, map[string]any{
+			"valid": true, "canonical": map[string]any{"nodes": nodes, "edges": edges}, "contentHash": nil,
+			"issues": []keeperhub.DefinitionIssue{},
+			"warnings": []keeperhub.DefinitionWarning{{
+				Path: "nodes", Code: "DEFAULT_NODES", Message: "an empty definition is saved with a default trigger and action",
+			}},
+		})
+		return
+	}
 	nodes, edges := fakeSanitize(body["nodes"], body["edges"])
 	issues := fakeStrictIssues(body["nodes"], body["edges"], nodes, edges)
 	warnings := []keeperhub.DefinitionWarning{}
@@ -345,13 +376,28 @@ func (s *fakeWorkflows) serveCanonicalize(w http.ResponseWriter, r *http.Request
 			refused = true
 		}
 	})
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.sendCanonical(w, map[string]any{
 		"valid":       len(issues) == 0 && !refused,
 		"canonical":   map[string]any{"nodes": nodes, "edges": edges},
 		"contentHash": fakeContentHash(nodes, edges),
 		"issues":      issues,
 		"warnings":    warnings,
 	})
+}
+
+func (s *fakeWorkflows) sendCanonical(w http.ResponseWriter, body map[string]any) {
+	if s.editCanonicalize != nil {
+		s.editCanonicalize(body)
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// fakeDefaultNodes is a default trigger and action; the server gives them random ids.
+func fakeDefaultNodes(n int) (json.RawMessage, json.RawMessage) {
+	trigger, action := fmt.Sprintf("default-trigger-%d", n), fmt.Sprintf("default-action-%d", n)
+	return json.RawMessage(fmt.Sprintf(`[{"id":%q,"type":"trigger","data":{"label":"","type":"trigger","config":{"triggerType":"Manual"}}},`+
+			`{"id":%q,"type":"action","data":{"label":"","type":"action","config":{}}}]`, trigger, action)),
+		json.RawMessage(fmt.Sprintf(`[{"id":"default-edge-%d","source":%q,"target":%q}]`, n, trigger, action))
 }
 
 func writeNonCanonical(w http.ResponseWriter, issues []keeperhub.DefinitionIssue) {
@@ -531,7 +577,10 @@ func (s *fakeWorkflows) seed(t *testing.T, key, name, definition string) string 
 	defer s.mu.Unlock()
 	s.nextID++
 	nodes, edges := fakeSanitize(def.Nodes, def.Edges)
-	wf := &fakeWorkflow{ID: fmt.Sprintf("wf_%d", s.nextID), Key: &key, Name: name, Nodes: nodes, Edges: edges, WorkflowType: "read"}
+	wf := &fakeWorkflow{
+		ID: fmt.Sprintf("wf_%d", s.nextID), Key: &key, Name: name, Nodes: nodes, Edges: edges,
+		WorkflowType: fakeWorkflowType(nodes, "read"),
+	}
 	wf.CreatedAt = s.tick()
 	wf.UpdatedAt = wf.CreatedAt
 	s.store(wf)
@@ -810,4 +859,32 @@ func fakeStrictIssues(sentNodes, sentEdges, storedNodes, storedEdges json.RawMes
 	diff("nodes", fakeHashed(sentNodes, nodeHashKeys, true), fakeHashed(storedNodes, nodeHashKeys, true))
 	diff("edges", fakeHashed(sentEdges, edgeHashKeys, false), fakeHashed(storedEdges, edgeHashKeys, false))
 	return issues
+}
+
+func (s *fakeWorkflows) failGetByKey(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getByKeyStatus = status
+}
+
+func (s *fakeWorkflows) setEditCanonicalize(edit func(map[string]any)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.editCanonicalize = edit
+}
+
+// setHangOpenAPI makes /api/openapi never answer for the rest of the test.
+func (s *fakeWorkflows) setHangOpenAPI(t *testing.T) {
+	t.Helper()
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hangOpenAPI = stop
+}
+
+func (s *fakeWorkflows) openAPIHang() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hangOpenAPI
 }

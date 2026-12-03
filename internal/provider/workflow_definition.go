@@ -147,6 +147,11 @@ func parseDefinition(text string) (keeperhub.WorkflowDefinition, error) {
 	return def, nil
 }
 
+func isEmptyJSONArray(raw json.RawMessage) bool {
+	var items []json.RawMessage
+	return json.Unmarshal(raw, &items) == nil && len(items) == 0
+}
+
 func isJSONArray(raw json.RawMessage) bool {
 	return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("["))
 }

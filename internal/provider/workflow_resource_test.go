@@ -1265,18 +1265,156 @@ func TestWorkflowModifyPlanSendsEnabledAndKey(t *testing.T) {
 
 func TestWorkflowModifyPlanWithReadOnlyKey(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		srv := newFakeServer(t)
-		srv.workflows.failCanonicalize(status)
+	srv := newFakeServer(t)
+	srv.workflows.failCanonicalize(http.StatusForbidden)
 
-		resp := newHarness(t, srv).modifyPlan(plannedWorkflow(baseDefinition()), nil)
-		if resp.Diagnostics.HasError() {
-			t.Fatalf("HTTP %d failed the plan: %s", status, errorDetails(resp.Diagnostics))
+	resp := newHarness(t, srv).modifyPlan(plannedWorkflow(baseDefinition()), nil)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("a read-only key failed the plan: %s", errorDetails(resp.Diagnostics))
+	}
+	w := resp.Diagnostics.Warnings()
+	if len(w) != 1 || !strings.Contains(w[0].Detail(), "could not validate the definition with this API key") {
+		t.Fatalf("warnings = %v, want one", w)
+	}
+}
+
+// A 401 is an invalid or revoked key, not a read-only one, so the plan fails.
+func TestWorkflowModifyPlanWithRejectedKey(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	srv.workflows.failCanonicalize(http.StatusUnauthorized)
+
+	resp := newHarness(t, srv).modifyPlan(plannedWorkflow(baseDefinition()), nil)
+	if got := errorDetails(resp.Diagnostics); !strings.Contains(got, "rejected the API key") {
+		t.Fatalf("errors = %q, want the rejected key error", got)
+	}
+	if w := resp.Diagnostics.Warnings(); len(w) != 0 {
+		t.Fatalf("warnings = %v, want none", w)
+	}
+}
+
+func TestRequireWorkflowKeysIgnoresACancelledCaller(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	pd := configured(t, keyAndHost(srv.URL), emptyEnv)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	var first diag.Diagnostics
+	pd.requireWorkflowKeys(cancelled, &first)
+
+	var second diag.Diagnostics
+	if !pd.requireWorkflowKeys(context.Background(), &second) || second.HasError() {
+		t.Fatalf("the check after a cancelled caller failed: %s", errorDetails(second))
+	}
+}
+
+func TestWorkflowResourceEmptyDefinition(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Empty", `{"nodes": [], "edges": []}`, ""))},
+		},
+	})
+}
+
+func TestWorkflowModifyPlanEmptyDefinition(t *testing.T) {
+	t.Parallel()
+	empty := `{"nodes": [], "edges": []}`
+	cases := map[string]struct {
+		definition string
+		edit       func(map[string]any)
+	}{
+		"empty nodes": {definition: empty},
+		"empty nodes without the warning": {
+			definition: empty,
+			edit:       func(body map[string]any) { body["warnings"] = []any{} },
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newFakeServer(t)
+			srv.workflows.setEditCanonicalize(tc.edit)
+
+			resp := newHarness(t, srv).modifyPlan(plannedWorkflow(tc.definition), nil)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("unexpected errors: %s", errorDetails(resp.Diagnostics))
+			}
+			if w := resp.Diagnostics.Warnings(); len(w) != 0 {
+				t.Fatalf("warnings = %v, want none", w)
+			}
+		})
+	}
+}
+
+// The default-nodes warning only describes an empty definition; it never hides a completion.
+func TestWorkflowModifyPlanCompletionWithDefaultNodesWarning(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	srv.workflows.setEditCanonicalize(func(body map[string]any) {
+		body["warnings"] = []keeperhub.DefinitionWarning{{Path: "nodes", Code: "DEFAULT_NODES", Message: "defaults"}}
+	})
+
+	resp := newHarness(t, srv).modifyPlan(plannedWorkflow(incompleteDefinition()), nil)
+	if got := errorDetails(resp.Diagnostics); !strings.Contains(got, "nodes[0].data.label (added)") {
+		t.Fatalf("errors = %q, want the completion", got)
+	}
+}
+
+func TestRequireWorkflowKeysTimesOut(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	srv.workflows.setHangOpenAPI(t)
+	pd := configured(t, keyAndHost(srv.URL), emptyEnv)
+	pd.ReadTimeout = 300 * time.Millisecond
+
+	done := make(chan diag.Diagnostics, 1)
+	go func() {
+		var diags diag.Diagnostics
+		pd.requireWorkflowKeys(context.Background(), &diags)
+		done <- diags
+	}()
+	select {
+	case diags := <-done:
+		if !strings.Contains(errorDetails(diags), "timed out") {
+			t.Fatalf("errors = %q, want a timeout", errorDetails(diags))
 		}
-		w := resp.Diagnostics.Warnings()
-		if len(w) != 1 || !strings.Contains(w[0].Detail(), "could not validate the definition with this API key") {
-			t.Fatalf("HTTP %d: warnings = %v, want one", status, w)
-		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the check did not give up within its read timeout")
+	}
+}
+
+func TestWorkflowResourceDestroyFailsWhenTheKeyCannotBeChecked(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	config := workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig:   func() { srv.workflows.failGetByKey(http.StatusInternalServerError) },
+				Config:      config,
+				Destroy:     true,
+				ExpectError: regexp.MustCompile(`(?s)Unable to delete the KeeperHub workflow.*HTTP 500`),
+			},
+			{
+				PreConfig: func() { srv.workflows.failGetByKey(0) },
+				Config:    config,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+
+	if calls := srv.workflows.deleteCalls(); len(calls) != 1 {
+		t.Fatalf("deletes = %+v, want only the final destroy", calls)
 	}
 }
 

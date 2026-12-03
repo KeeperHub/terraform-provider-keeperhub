@@ -194,7 +194,7 @@ func (r *workflowResource) checkDefinition(ctx context.Context, plan *workflowRe
 		in.Key = plan.Key.ValueStringPointer()
 	}
 	result, err := r.data.Client.CanonicalizeWorkflow(ctx, in)
-	if keeperhub.IsUnauthorized(err) || isForbidden(err) {
+	if isForbidden(err) {
 		resp.Diagnostics.AddAttributeWarning(path.Root("definition"), "Workflow definition not checked",
 			"Terraform could not validate the definition with this API key, which may only read; it is "+
 				"checked on apply.")
@@ -222,12 +222,17 @@ func (r *workflowResource) checkDefinition(ctx context.Context, plan *workflowRe
 	if !result.Valid && len(result.Issues) == 0 {
 		refuse("The server reported the definition as invalid without naming an issue.")
 	}
-	if result.Valid {
+	// An empty definition is checked against default nodes that a PUT by key does not store.
+	if result.Valid && !isEmptyJSONArray(def.Nodes) {
 		if detail := describeCompletion(def, result.Canonical); detail != "" {
 			refuse(detail)
 		}
 	}
 	for _, warning := range result.Warnings {
+		// PUT by key stores an empty definition as sent, so the default nodes never appear.
+		if warning.Code == warningDefaultNodes {
+			continue
+		}
 		resp.Diagnostics.AddAttributeWarning(path.Root("definition"),
 			"Workflow definition warning", describeDefinitionWarning(warning))
 	}
@@ -471,6 +476,10 @@ func (r *workflowResource) ImportState(ctx context.Context, req resource.ImportS
 	state.PurgeHistoryOnDestroy = types.BoolValue(false)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
+
+// warningDefaultNodes is the canonicalize warning that an empty definition would be saved
+// with a default trigger and action, which holds for the editor but not for PUT by key.
+const warningDefaultNodes = "DEFAULT_NODES"
 
 // isForbidden reports whether err is a 403, such as an API key without write access.
 func isForbidden(err error) bool {

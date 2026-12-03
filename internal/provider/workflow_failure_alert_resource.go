@@ -2,13 +2,10 @@ package provider
 
 import (
 	"context"
-	"fmt"
-	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -24,11 +21,8 @@ import (
 	"github.com/keeperhub/keeperhub-go"
 )
 
-const (
-	failureAlertMaxChannels = 20
-	failureAlertNotFound    = "The workflow does not exist, or failure alerts are not available to this " +
-		"organization."
-)
+const failureAlertNotFound = "The workflow does not exist, or failure alerts are not available to this " +
+	"organization."
 
 var (
 	_ resource.Resource                   = (*failureAlertResource)(nil)
@@ -52,18 +46,6 @@ type failureAlertModel struct {
 	Applies          types.Bool   `tfsdk:"applies"`
 	Version          types.Int64  `tfsdk:"version"`
 }
-
-type failureAlertChannelModel struct {
-	IntegrationID types.String `tfsdk:"integration_id"`
-	Destination   types.String `tfsdk:"destination"`
-	Role          types.String `tfsdk:"role"`
-}
-
-var failureAlertChannelType = types.ObjectType{AttrTypes: map[string]attr.Type{
-	"integration_id": types.StringType,
-	"destination":    types.StringType,
-	"role":           types.StringType,
-}}
 
 // NewWorkflowFailureAlertResource returns the keeperhub_workflow_failure_alert resource.
 func NewWorkflowFailureAlertResource() resource.Resource {
@@ -128,31 +110,7 @@ func (r *failureAlertResource) Schema(_ context.Context, _ resource.SchemaReques
 				Validators: []validator.Set{
 					setvalidator.SizeAtMost(failureAlertMaxChannels),
 				},
-				NestedObject: schema.NestedAttributeObject{
-					Attributes: map[string]schema.Attribute{
-						"integration_id": schema.StringAttribute{
-							Description: "Id of a Slack, Discord, Telegram or PagerDuty connection shared " +
-								"with the organization, for example from the keeperhub_integration data source.",
-							Required:   true,
-							Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
-						},
-						"destination": schema.StringAttribute{
-							Description: "Where the connection sends alerts: a Slack channel such as " +
-								"#alerts, a Telegram chat id, or a PagerDuty service id. Leave it out for " +
-								"Discord, which posts where its connection points; a Discord connection " +
-								"therefore appears at most once in the set, and a destination given for " +
-								"one is refused before anything is saved.",
-							Optional:   true,
-							Validators: []validator.String{trimmedText()},
-						},
-						"role": schema.StringAttribute{
-							Description: "always sends every alert to this channel; backup sends one only " +
-								"when another channel could not deliver it.",
-							Required:   true,
-							Validators: []validator.String{stringvalidator.OneOf("always", "backup")},
-						},
-					},
-				},
+				NestedObject: failureAlertChannelObject(),
 			},
 			"disable_workflow": schema.BoolAttribute{
 				Description: "Disable the workflow when it reaches the alert limit. Defaults to false.",
@@ -176,30 +134,7 @@ func (r *failureAlertResource) Schema(_ context.Context, _ resource.SchemaReques
 }
 
 func (r *failureAlertResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var channels types.Set
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("channels"), &channels)...)
-	if resp.Diagnostics.HasError() || channels.IsNull() || channels.IsUnknown() {
-		return
-	}
-	var items []failureAlertChannelModel
-	resp.Diagnostics.Append(channels.ElementsAs(ctx, &items, true)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	seen := make(map[[2]string]bool, len(items))
-	for _, c := range items {
-		if c.IntegrationID.IsUnknown() || c.Destination.IsUnknown() {
-			continue
-		}
-		key := [2]string{c.IntegrationID.ValueString(), c.Destination.ValueString()}
-		if seen[key] {
-			resp.Diagnostics.AddAttributeError(path.Root("channels"), "Duplicate failure alert channel",
-				fmt.Sprintf("Connection %s is listed more than once for destination %q. Each connection "+
-					"and destination may appear once.", key[0], key[1]))
-			continue
-		}
-		seen[key] = true
-	}
+	validateFailureAlertChannels(ctx, req.Config, &resp.Diagnostics)
 }
 
 func (r *failureAlertResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -328,7 +263,7 @@ func (r *failureAlertResource) save(ctx context.Context, plan failureAlertModel,
 	workflowID := plan.WorkflowID.ValueString()
 	in, d := plan.input(ctx, version, current)
 	diags.Append(d...)
-	r.checkDiscordChannels(ctx, in.Channels, diags)
+	checkDiscordChannels(ctx, r.data.Client, in.Channels, diags)
 	if diags.HasError() {
 		return
 	}
@@ -346,35 +281,14 @@ func (r *failureAlertResource) save(ctx context.Context, plan failureAlertModel,
 	if diags.HasError() {
 		return
 	}
-	reportChangedOnSave(plan, got, diags)
+	reportSavedDifferently([]savedSetting{
+		{"threshold", plan.Threshold, got.Threshold, ""},
+		{"time_limit_minutes", plan.TimeLimitMinutes, got.TimeLimitMinutes, ""},
+		{"recipient_user_ids", plan.RecipientUserIDs, got.RecipientUserIDs, recipientsGuidance},
+		{"channels", plan.Channels, got.Channels, discordGuidance},
+		{"disable_workflow", plan.DisableWorkflow, got.DisableWorkflow, ""},
+	}, diags)
 	diags.Append(state.Set(ctx, &got)...)
-}
-
-// checkDiscordChannels refuses, before anything is saved, a destination on a Discord channel:
-// KeeperHub would drop it, so two such channels on one connection would also be duplicates.
-func (r *failureAlertResource) checkDiscordChannels(ctx context.Context, channels []keeperhub.FailureAlertChannel, diags *diag.Diagnostics) {
-	withDestination := slices.ContainsFunc(channels, func(c keeperhub.FailureAlertChannel) bool {
-		return c.Destination != ""
-	})
-	if !withDestination {
-		return
-	}
-	discord, err := r.data.Client.ListIntegrations(ctx, "discord")
-	if err != nil {
-		addAPIError(diags, "Unable to list KeeperHub integrations", err, integrationsNotFound)
-		return
-	}
-	for _, c := range channels {
-		if c.Destination == "" || !slices.ContainsFunc(discord, func(i keeperhub.Integration) bool {
-			return i.ID == c.IntegrationID
-		}) {
-			continue
-		}
-		diags.AddAttributeError(path.Root("channels"), "Discord channel with a destination", fmt.Sprintf(
-			"Connection %s is a Discord connection, which posts where the connection points and takes "+
-				"no destination. Leave destination out; each Discord connection can be listed once.",
-			c.IntegrationID))
-	}
 }
 
 // input builds the PUT body for m, keeping current's pause and its channel ids.
@@ -394,25 +308,10 @@ func (m failureAlertModel) input(ctx context.Context, version int, current *keep
 	}
 
 	if !m.Channels.IsNull() {
-		var channels []failureAlertChannelModel
-		diags.Append(m.Channels.ElementsAs(ctx, &channels, false)...)
+		var d diag.Diagnostics
 		in.CustomChannels = true
-		in.Channels = make([]keeperhub.FailureAlertChannel, 0, len(channels))
-		for _, c := range channels {
-			ch := keeperhub.FailureAlertChannel{
-				IntegrationID: c.IntegrationID.ValueString(),
-				Destination:   c.Destination.ValueString(),
-				Role:          c.Role.ValueString(),
-			}
-			// A known id tells KeeperHub the channel is unchanged, so it is not checked again.
-			for _, saved := range current.Override.Channels {
-				if saved.IntegrationID == ch.IntegrationID && saved.Destination == ch.Destination {
-					ch.ID = saved.ID
-					break
-				}
-			}
-			in.Channels = append(in.Channels, ch)
-		}
+		in.Channels, d = failureAlertChannelInputs(ctx, m.Channels, current.Override.Channels)
+		diags.Append(d...)
 	}
 	return in, diags
 }
@@ -449,51 +348,11 @@ func failureAlertModelFrom(ctx context.Context, workflowID string, fa *keeperhub
 	}
 
 	if o.CustomChannels {
-		channels := make([]failureAlertChannelModel, 0, len(o.Channels))
-		for _, c := range o.Channels {
-			destination := types.StringNull()
-			if c.Destination != "" {
-				destination = types.StringValue(c.Destination)
-			}
-			channels = append(channels, failureAlertChannelModel{
-				IntegrationID: types.StringValue(c.IntegrationID),
-				Destination:   destination,
-				Role:          types.StringValue(c.Role),
-			})
-		}
 		var d diag.Diagnostics
-		m.Channels, d = types.SetValueFrom(ctx, failureAlertChannelType, channels)
+		m.Channels, d = failureAlertChannelSet(ctx, o.Channels)
 		diags.Append(d...)
 	}
 	return m, diags
-}
-
-// reportChangedOnSave adds an error for each setting KeeperHub saved differently from the plan.
-func reportChangedOnSave(plan, got failureAlertModel, diags *diag.Diagnostics) {
-	const summary = "KeeperHub saved a different failure alert setting"
-	checks := []struct {
-		name     string
-		planned  attr.Value
-		saved    attr.Value
-		guidance string
-	}{
-		{"threshold", plan.Threshold, got.Threshold, ""},
-		{"time_limit_minutes", plan.TimeLimitMinutes, got.TimeLimitMinutes, ""},
-		{"recipient_user_ids", plan.RecipientUserIDs, got.RecipientUserIDs,
-			" Every id must belong to a member of the organization: KeeperHub leaves out other ids, " +
-				"and adds the owners when no owner or admin on the list can receive email."},
-		{"channels", plan.Channels, got.Channels,
-			" A Discord channel takes no destination, so leave destination out for Discord connections."},
-		{"disable_workflow", plan.DisableWorkflow, got.DisableWorkflow, ""},
-	}
-	for _, c := range checks {
-		if c.planned.Equal(c.saved) {
-			continue
-		}
-		diags.AddAttributeError(path.Root(c.name), summary, fmt.Sprintf(
-			"Terraform planned %s = %s, but KeeperHub saved %s.%s Change the configuration to match "+
-				"what KeeperHub saves.", c.name, c.planned, c.saved, c.guidance))
-	}
 }
 
 // int64Pointer returns v as an *int, or nil when v is null or unknown.

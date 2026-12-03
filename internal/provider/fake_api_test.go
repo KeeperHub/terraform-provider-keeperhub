@@ -349,39 +349,10 @@ func (a *fakeAPI) saveAlerts(s *fakeAlerts, in keeperhub.FailureAlertsInput) (in
 	if !in.CustomChannels {
 		channels = nil
 	} else if in.Channels != nil {
-		channels = []keeperhub.FailureAlertChannel{}
-		for _, c := range in.Channels {
-			kind, name := a.integration(c.IntegrationID)
-			if !slices.Contains([]string{"slack", "discord", "telegram", "pagerduty"}, kind) {
-				return http.StatusBadRequest, "Pick a connection that is shared with the whole organization."
-			}
-			dest := strings.TrimSpace(c.Destination)
-			if kind == "discord" {
-				dest = ""
-			}
-			if slices.ContainsFunc(channels, func(x keeperhub.FailureAlertChannel) bool {
-				return x.IntegrationID == c.IntegrationID && x.Destination == dest
-			}) {
-				if dest == "" {
-					return http.StatusBadRequest, name + " is already in the list."
-				}
-				return http.StatusBadRequest, name + " is already in the list for " + dest + "."
-			}
-			id := c.ID
-			unchanged := slices.ContainsFunc(s.channels, func(x keeperhub.FailureAlertChannel) bool {
-				return x.ID == id && x.IntegrationID == c.IntegrationID && x.Destination == dest
-			})
-			if !unchanged {
-				a.channelChecks++
-				id = a.newID("ch")
-			}
-			role := "always"
-			if c.Role == "backup" {
-				role = "backup"
-			}
-			channels = append(channels, keeperhub.FailureAlertChannel{
-				ID: id, Kind: kind, IntegrationID: c.IntegrationID, Destination: dest, Role: role,
-			})
+		var status int
+		var msg string
+		if channels, status, msg = a.saveChannels(s.channels, in.Channels); status != 0 {
+			return status, msg
 		}
 	}
 
@@ -524,6 +495,46 @@ func (a *fakeAPI) integrationDetail(i keeperhub.Integration) keeperhub.Integrati
 		}
 	}
 	return detail
+}
+
+// saveChannels checks the channels sent against the saved ones as the API does, returning a status
+// and message when it refuses them.
+func (a *fakeAPI) saveChannels(saved, sent []keeperhub.FailureAlertChannel) ([]keeperhub.FailureAlertChannel, int, string) {
+	channels := []keeperhub.FailureAlertChannel{}
+	for _, c := range sent {
+		kind, name := a.integration(c.IntegrationID)
+		if !slices.Contains([]string{"slack", "discord", "telegram", "pagerduty"}, kind) {
+			return nil, http.StatusBadRequest, "Pick a connection that is shared with the whole organization."
+		}
+		dest := strings.TrimSpace(c.Destination)
+		if kind == "discord" {
+			dest = ""
+		}
+		if slices.ContainsFunc(channels, func(x keeperhub.FailureAlertChannel) bool {
+			return x.IntegrationID == c.IntegrationID && x.Destination == dest
+		}) {
+			if dest == "" {
+				return nil, http.StatusBadRequest, name + " is already in the list."
+			}
+			return nil, http.StatusBadRequest, name + " is already in the list for " + dest + "."
+		}
+		id := c.ID
+		unchanged := slices.ContainsFunc(saved, func(x keeperhub.FailureAlertChannel) bool {
+			return x.ID == id && x.IntegrationID == c.IntegrationID && x.Destination == dest
+		})
+		if !unchanged {
+			a.channelChecks++
+			id = a.newID("ch")
+		}
+		role := "always"
+		if c.Role == "backup" {
+			role = "backup"
+		}
+		channels = append(channels, keeperhub.FailureAlertChannel{
+			ID: id, Kind: kind, IntegrationID: c.IntegrationID, Destination: dest, Role: role,
+		})
+	}
+	return channels, 0, ""
 }
 
 // integration returns the type and name of the integration with the given id.

@@ -3,8 +3,17 @@
 The KeeperHub provider lets Terraform and OpenTofu manage [KeeperHub](https://keeperhub.com),
 the Web3 workflow automation platform, through its REST API.
 
-It manages projects, tags and the failure alert settings of workflows, and looks up chains,
-projects, tags, integrations and action schemas.
+Write a workflow's settings in Terraform, keep its definition in a JSON file next to them, and
+review every change as a plan before it reaches KeeperHub.
+
+Resources:
+
+- `keeperhub_workflow`: a workflow, identified by its key.
+- `keeperhub_project` and `keeperhub_tag`: the projects and tags that group workflows.
+- `keeperhub_workflow_failure_alert`: a workflow's failure alert settings.
+
+Data sources: `keeperhub_chains`, `keeperhub_action_schema`, `keeperhub_integration`,
+`keeperhub_project`, `keeperhub_tag` and `keeperhub_workflow`.
 
 ## Usage
 
@@ -19,14 +28,17 @@ terraform {
 
 provider "keeperhub" {}
 
-data "keeperhub_chains" "all" {}
-
-output "chain_names" {
-  value = [for c in data.keeperhub_chains.all.chains : c.name]
+resource "keeperhub_workflow" "rebalance" {
+  key        = "treasury/rebalance"
+  name       = "Treasury rebalance"
+  definition = file("${path.module}/rebalance.workflow.json")
 }
 ```
 
-Generated reference documentation lives in [docs/](docs/) and on the Terraform Registry.
+The reference for every resource and data source, and guides for getting started, importing
+existing workflows, drift and conflicts, and running in CI, are on the
+[Terraform Registry](https://registry.terraform.io/providers/keeperhub/keeperhub/latest/docs).
+The same pages are generated into [docs/](docs/).
 
 ## Authentication
 
@@ -76,8 +88,8 @@ file rather than a `replace` directive.
 
 ### Tests
 
-`make test` needs a Terraform binary on `PATH`. The resource and data source tests run real Terraform plans
-against an `httptest` server, so they need no KeeperHub account.
+`make test` needs a Terraform binary on `PATH`. The resource and data source tests run real
+Terraform plans against an `httptest` server, so they need no KeeperHub account.
 
 Acceptance tests run only with `TF_ACC=1` and talk to a real server:
 

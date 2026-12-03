@@ -113,6 +113,11 @@ plan that changes it on a listed workflow fails. To move the workflow to another
 `is_listed = false` together with the new slug and apply, which unlists it first, then set
 `is_listed = true` and apply again.
 
+KeeperHub never frees a slug: once a workflow has been listed under it, the slug stays reserved,
+even after the workflow is deleted. Destroying a listed workflow and applying it again therefore
+needs a new `listed_slug`. A `terraform destroy` followed by an apply with the same slug fails
+with "This slug is already in use".
+
 Like `enabled`, each listing argument can be left unset to let the app control it. Terraform then
 keeps the value the workflow has, and a change made in the app is not drift. Removing an argument
 from the configuration later hands it back to the app without changing it, so to unlist the

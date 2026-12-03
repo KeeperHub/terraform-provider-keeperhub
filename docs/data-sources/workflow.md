@@ -41,7 +41,7 @@ output "low_balance_enabled" {
 - `etag` (String) Version of the workflow on the server.
 - `input_schema` (String) JSON schema object of the input a call to the listed workflow takes, or null.
 - `is_listed` (Boolean) Whether the workflow is listed: published at `listed_slug` for agents to call.
-- `listed_slug` (String) Slug a listed workflow is called by, such as `low-balance-alert`. It cannot change while the workflow is listed.
+- `listed_slug` (String) Slug a listed workflow is called by, such as `low-balance-alert`. It cannot change while the workflow is listed. KeeperHub never frees a slug once a workflow was listed under it, even after the workflow is deleted, so a listed workflow that is destroyed and created again needs a new slug.
 - `name` (String) Display name of the workflow.
 - `price_usdc_per_call` (String) Price of one call to the listed workflow in USDC, as a decimal string such as `"0.05"`, or null. `"0"` is free.
 - `project_id` (String) ID of the project the workflow belongs to.

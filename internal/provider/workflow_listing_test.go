@@ -369,7 +369,7 @@ func TestWorkflowUpdatePutThenRefusedListing(t *testing.T) {
 	planned.Definition = newDefinitionValue(changed)
 	diags, after := h.update(planned, prior)
 	errs := diags.Errors()
-	if len(errs) != 1 || !attachedTo(errs[0], path.Root("listed_slug")) || !strings.Contains(errs[0].Detail(), "already uses this slug") {
+	if len(errs) != 1 || !attachedTo(errs[0], path.Root("listed_slug")) || !strings.Contains(errs[0].Detail(), "never frees a slug") {
 		t.Fatalf("errors = %q, want the slug conflict on listed_slug", errorDetails(diags))
 	}
 	if got := srv.writes(); strings.Join(got, ",") != "PUT,PATCH" {
@@ -478,7 +478,7 @@ func TestWorkflowCreateThenRefusedListing(t *testing.T) {
 	h := newHarness(t, srv)
 
 	diags, after := h.create(listedPlan(plannedWorkflow(baseDefinition())))
-	if !strings.Contains(errorDetails(diags), "already uses this slug") {
+	if !strings.Contains(errorDetails(diags), "never frees a slug") {
 		t.Fatalf("errors = %q, want the slug conflict", errorDetails(diags))
 	}
 	live := srv.workflows.live(testWorkflowKey)
@@ -567,8 +567,8 @@ func TestAddListingWriteError(t *testing.T) {
 		"slug required":  {apiError(422, `{"error":"SLUG_REQUIRED","message":"Listed workflows must have a slug."}`), false, "listed_slug", "needs a slug"},
 		"schema missing": {apiError(422, `{"error":"INPUT_SCHEMA_REQUIRED","message":"x"}`), false, "input_schema", "needs an input schema"},
 		"slug fixed":     {apiError(400, `{"error":"This slug cannot be changed after listing."}`), true, "listed_slug", "cannot change"},
-		"slug taken 400": {apiError(400, `{"error":"This slug is already in use. Choose a different slug."}`), true, "listed_slug", "already uses this slug"},
-		"slug taken 409": {apiError(409, `{"error":"SLUG_CONFLICT","message":"slug taken"}`), true, "listed_slug", "already uses this slug"},
+		"slug taken 400": {apiError(400, `{"error":"This slug is already in use. Choose a different slug."}`), true, "listed_slug", "never frees a slug"},
+		"slug taken 409": {apiError(409, `{"error":"SLUG_CONFLICT","message":"slug taken"}`), true, "listed_slug", "never frees a slug"},
 		"duplicate 500":  {apiError(500, `{"error":"duplicate key value violates unique constraint \"idx_workflows_listed_slug\""}`), true, "", "KeeperHub returned an error"},
 		"500 with slug":  {apiError(500, `{"error":"Failed query: update workflows"}`), true, "", "KeeperHub returned an error"},
 		"500 no slug":    {apiError(500, `{"error":"Failed query: update workflows"}`), false, "", "KeeperHub returned an error"},

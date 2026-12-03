@@ -250,7 +250,9 @@ func addListingWriteError(diags *diag.Diagnostics, summary string, err error, se
 	case strings.Contains(message, "cannot be changed after listing"):
 		attribute("listed_slug", listedSlugFixed)
 	case sentSlug && isSlugInUse(apiErr):
-		attribute("listed_slug", "Another KeeperHub workflow already uses this slug. Choose another listed_slug.")
+		attribute("listed_slug", "Another KeeperHub workflow uses this slug, or used it: KeeperHub never "+
+			"frees a slug once a workflow was listed under it, even after that workflow is deleted. "+
+			"Choose another listed_slug.")
 	case sentSlug && strings.Contains(message, "reserved word"):
 		attribute("listed_slug", "KeeperHub reserves this slug. Choose another listed_slug.")
 	default:

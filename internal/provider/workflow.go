@@ -34,7 +34,9 @@ const (
 	descWorkflowDisabledReason = "Why the server turned the workflow off, such as `failure_alert`, or null."
 	descWorkflowIsListed       = "Whether the workflow is listed: published at `listed_slug` for agents to call."
 	descWorkflowListedSlug     = "Slug a listed workflow is called by, such as `low-balance-alert`. It cannot " +
-		"change while the workflow is listed."
+		"change while the workflow is listed. KeeperHub never frees a slug once a workflow was listed " +
+		"under it, even after the workflow is deleted, so a listed workflow that is destroyed and " +
+		"created again needs a new slug."
 	descWorkflowPrice = "Price of one call to the listed workflow in USDC, as a decimal string such as " +
 		"`\"0.05\"`, or null. `\"0\"` is free."
 	descWorkflowInputSchema = "JSON schema object of the input a call to the listed workflow takes, or null."

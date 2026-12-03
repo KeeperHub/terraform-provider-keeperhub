@@ -53,7 +53,7 @@ resource "keeperhub_org_failure_alert" "this" {
 
 - `channels` (Attributes Set) Chat and PagerDuty destinations that receive the alerts, up to 20, as well as email. Leave it out for email only. KeeperHub checks each new destination when it is saved and refuses one that cannot receive alerts. (see [below for nested schema](#nestedatt--channels))
 - `notify_recovery` (Boolean) Send a notice when a failing workflow succeeds again. Defaults to true.
-- `recipient_user_ids` (Set of String) User ids of the organization members to email. The list must include an owner or admin who can receive email. Leave it out to email the owners, which keeps following a change of owners; it then reads the current owners. A list of exactly the owners is stored as that default.
+- `recipient_user_ids` (Set of String) User ids of the organization members to email. The list must include an owner or admin who can receive email. Leave it out to email the owners, which keeps following a change of owners. A list of exactly the owners is stored as that default, which emails the owners who can receive email, or the admins when none can.
 - `remind_daily` (Boolean) Send a daily reminder while a workflow keeps failing. Defaults to true.
 - `threshold` (Number) Failed runs in a row before an alert, from 1 to 20. Defaults to 3.
 - `time_limit_minutes` (Number) Also alert once a workflow has been failing this long: 60, 360 or 1440 minutes, or 0 for no time limit. Defaults to 360.

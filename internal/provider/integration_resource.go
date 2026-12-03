@@ -123,8 +123,11 @@ func (r *integrationResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 			"secret_config_wo_version": schema.Int64Attribute{
 				Description: "Any number, changed to send secret_config_wo again, for example to rotate a " +
-					"credential. Changing secret_config_wo alone changes nothing on KeeperHub. Set it " +
-					"together with secret_config_wo.",
+					"credential. Changing secret_config_wo alone changes nothing on KeeperHub. Whenever " +
+					"the version changes, secret_config_wo is sent as the complete set of credentials, so " +
+					"it must list every credential to keep: one left out is removed. After an import, the " +
+					"first apply that sets a version sends the full set the same way. Set it together " +
+					"with secret_config_wo.",
 				Optional:   true,
 				Validators: []validator.Int64{int64validator.AlsoRequires(path.MatchRoot("secret_config_wo"))},
 			},

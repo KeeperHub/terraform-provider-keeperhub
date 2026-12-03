@@ -14,7 +14,8 @@ resource "keeperhub_integration" "pagerduty" {
     euRegion  = "false"
   }
 
-  # Sent on create and whenever the version changes. Raise the version to rotate the token.
+  # Sent on create and whenever the version changes, as the complete set: list every credential
+  # to keep, since one left out is removed. Raise the version to rotate the token.
   secret_config_wo = {
     apiToken = var.pagerduty_api_token
   }

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -414,6 +415,74 @@ func TestWorkflowResourceEnabledSet(t *testing.T) {
 			},
 		},
 	})
+}
+
+// A 503 WRITE_CONTENTION is retried, and once the retries run out the apply fails with the
+// server's explanation.
+func TestWorkflowResourceWriteContention(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	putPath := "/api/workflows/by-key/" + testWorkflowKey
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{
+				PreConfig: func() { srv.workflows.contendPuts(2) },
+				Config:    workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), "")),
+				Check: func(*terraform.State) error {
+					if n := len(srv.puts(putPath)); n != 3 {
+						return fmt.Errorf("got %d puts, want two contended ones and the create", n)
+					}
+					if srv.workflows.live(testWorkflowKey) == nil {
+						return errors.New("the create did not store the workflow")
+					}
+					return nil
+				},
+			},
+			{
+				PreConfig: func() { srv.workflows.contendPuts(100) },
+				Config:    workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance v2", baseDefinition(), "")),
+				ExpectError: regexp.MustCompile(`(?s)Unable to update the KeeperHub workflow.*KeeperHub returned an error\..*` +
+					`HTTP 503: WRITE_CONTENTION: Another write to this workflow is in progress\.\s+Try\s+again\s+shortly\..*Request ID: req_503`),
+			},
+			{
+				PreConfig: func() {
+					srv.workflows.contendPuts(0)
+					if n := len(srv.puts(putPath)); n != 7 {
+						t.Errorf("got %d puts, want the update tried once and retried three times", n)
+					}
+					if live := srv.workflows.live(testWorkflowKey); live == nil || live.Name != "Low balance" {
+						t.Errorf("live workflow = %+v, want it unchanged", live)
+					}
+				},
+				Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance v2", baseDefinition(), "")),
+				Check: func(*terraform.State) error {
+					if live := srv.workflows.live(testWorkflowKey); live == nil || live.Name != "Low balance v2" {
+						return fmt.Errorf("live workflow = %+v, want the update applied", live)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// A 400 in the standard envelope keeps its code, detail and request id in the diagnostic.
+func TestWorkflowWriteErrorReadsTheEnvelope(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	h := newHarness(t, srv)
+	_, err := h.r.data.Client.PutWorkflowByKey(context.Background(), testWorkflowKey, keeperhub.WorkflowInput{
+		Nodes: []byte("[]"), Edges: []byte("[]"),
+	})
+
+	var diags diag.Diagnostics
+	addWorkflowWriteError(&diags, "Unable to create the KeeperHub workflow", err)
+	want := "KeeperHub returned an error.\n\nHTTP 400: invalid_input: name is required.\nError code: invalid_input\nRequest ID: req_400"
+	if errs := diags.Errors(); len(errs) != 1 || errs[0].Detail() != want {
+		t.Fatalf("errors = %v, want one with detail %q", errs, want)
+	}
 }
 
 func TestWorkflowResourceConflict(t *testing.T) {
@@ -921,7 +990,8 @@ func TestWorkflowResourceImportMissingKey(t *testing.T) {
 				ResourceName:  testWorkflowAddr,
 				ImportState:   true,
 				ImportStateId: testWorkflowKey,
-				ExpectError:   regexp.MustCompile(`(?s)Unable to import the KeeperHub workflow.*No live KeeperHub workflow holds the\s+key "acme/low-balance"`),
+				ExpectError: regexp.MustCompile(`(?s)Unable to import the KeeperHub workflow.*No live KeeperHub workflow holds the\s+key "acme/low-balance".*` +
+					`HTTP 404: not_found: No live workflow holds this key\..*Error code: not_found.*Request ID: req_404`),
 			},
 		},
 	})
@@ -1683,7 +1753,7 @@ func TestWorkflowResourceDestroyFailsWhenTheKeyCannotBeChecked(t *testing.T) {
 				PreConfig:   func() { srv.workflows.failGetByKey(http.StatusInternalServerError) },
 				Config:      config,
 				Destroy:     true,
-				ExpectError: regexp.MustCompile(`(?s)Unable to delete the KeeperHub workflow.*HTTP 500`),
+				ExpectError: regexp.MustCompile(`(?s)Unable to delete the KeeperHub workflow.*HTTP 500: internal_error: The workflow could not\s+be read\..*Request ID: req_500`),
 			},
 			{
 				PreConfig: func() { srv.workflows.failGetByKey(0) },

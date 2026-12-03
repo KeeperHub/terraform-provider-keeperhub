@@ -69,6 +69,8 @@ type fakeWorkflows struct {
 	canonicalizeStatus int
 	// getByKeyStatus, when set, makes GET by key fail with that status.
 	getByKeyStatus int
+	// contendedPuts is how many of the next PUTs by key answer 503 WRITE_CONTENTION.
+	contendedPuts int
 	// editCanonicalize, when set, edits every canonicalize response before it is sent.
 	editCanonicalize func(map[string]any)
 	// canonicalizeBodies are the request bodies canonicalize received.
@@ -125,12 +127,12 @@ func (s *fakeWorkflows) serveByKey(w http.ResponseWriter, r *http.Request, key s
 	switch r.Method {
 	case http.MethodGet:
 		if s.getByKeyStatus != 0 {
-			writeJSON(w, s.getByKeyStatus, map[string]any{"error": "Failed to get workflow"})
+			writeEnvelope(w, s.getByKeyStatus, "internal_error", "The workflow could not be read.")
 			return
 		}
 		live := s.liveByKey(key)
 		if live == nil {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "NOT_FOUND"})
+			writeEnvelope(w, http.StatusNotFound, "not_found", "No live workflow holds this key.")
 			return
 		}
 		s.writeWorkflow(w, http.StatusOK, live, nil)
@@ -140,7 +142,7 @@ func (s *fakeWorkflows) serveByKey(w http.ResponseWriter, r *http.Request, key s
 		s.runBeforeWrite()
 		live := s.liveByKey(key)
 		if live == nil {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "NOT_FOUND"})
+			writeEnvelope(w, http.StatusNotFound, "not_found", "No live workflow holds this key.")
 			return
 		}
 		s.deletes = append(s.deletes, fakeDelete{Key: key, PurgeHistory: r.URL.Query().Get("purgeHistory")})
@@ -193,10 +195,17 @@ func parsePutBody(r *http.Request) (putBody, string) {
 }
 
 func (s *fakeWorkflows) put(w http.ResponseWriter, r *http.Request, key string) {
+	if s.contendedPuts > 0 {
+		s.contendedPuts--
+		w.Header().Set("Retry-After", "0")
+		writeEnvelope(w, http.StatusServiceUnavailable, "WRITE_CONTENTION",
+			"Another write to this workflow is in progress. Try again shortly.")
+		return
+	}
 	s.runBeforeWrite()
 	body, invalid := parsePutBody(r)
 	if invalid != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "INVALID_REQUEST", "message": invalid})
+		writeEnvelope(w, http.StatusBadRequest, "invalid_input", invalid)
 		return
 	}
 	nodes, edges := fakeSanitize(body.Nodes, body.Edges)
@@ -560,6 +569,12 @@ func fakeContentHash(nodes, edges json.RawMessage) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// writeEnvelope answers with the app's standard error envelope, which the by-key routes use
+// for every error except the ones clients branch on.
+func writeEnvelope(w http.ResponseWriter, status int, code, detail string) {
+	writeJSON(w, status, map[string]any{"error": code, "detail": detail, "request_id": fmt.Sprintf("req_%d", status)})
+}
+
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -861,6 +876,13 @@ func fakeStrictIssues(sentNodes, sentEdges, storedNodes, storedEdges json.RawMes
 	diff("nodes", fakeHashed(sentNodes, nodeHashKeys, true), fakeHashed(storedNodes, nodeHashKeys, true))
 	diff("edges", fakeHashed(sentEdges, edgeHashKeys, false), fakeHashed(storedEdges, edgeHashKeys, false))
 	return issues
+}
+
+// contendPuts makes the next n PUTs by key answer 503 WRITE_CONTENTION with Retry-After: 0.
+func (s *fakeWorkflows) contendPuts(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.contendedPuts = n
 }
 
 func (s *fakeWorkflows) failGetByKey(status int) {

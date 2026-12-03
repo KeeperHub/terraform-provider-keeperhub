@@ -197,8 +197,9 @@ func (r *workflowResource) checkDefinition(ctx context.Context, plan *workflowRe
 	result, err := r.data.Client.CanonicalizeWorkflow(ctx, in)
 	if isForbidden(err) {
 		resp.Diagnostics.AddAttributeWarning(path.Root("definition"), "Workflow definition not checked",
-			"Terraform could not validate the definition with this API key, which may only read; it is "+
-				"checked on apply.")
+			"KeeperHub refused the check with HTTP 403: the API key may only read, or an access proxy in "+
+				"front of the host refused the request (check headers or the Cloudflare Access settings). "+
+				"The definition is checked on apply.")
 		return
 	}
 	if err != nil {
@@ -510,7 +511,7 @@ func (enabledWhenUnset) PlanModifyBool(_ context.Context, req planmodifier.BoolR
 	resp.PlanValue = req.StateValue
 }
 
-// isForbidden reports whether err is a 403, such as an API key without write access.
+// isForbidden reports whether err is a 403, from an API key without write access or an access proxy.
 func isForbidden(err error) bool {
 	var apiErr *keeperhub.APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden

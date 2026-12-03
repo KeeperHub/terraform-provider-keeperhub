@@ -1555,7 +1555,7 @@ func TestWorkflowModifyPlanWithReadOnlyKey(t *testing.T) {
 		t.Fatalf("a read-only key failed the plan: %s", errorDetails(resp.Diagnostics))
 	}
 	w := resp.Diagnostics.Warnings()
-	if len(w) != 1 || !strings.Contains(w[0].Detail(), "could not validate the definition with this API key") {
+	if len(w) != 1 || !strings.Contains(w[0].Detail(), "the API key may only read, or an access proxy in front of the host") {
 		t.Fatalf("warnings = %v, want one", w)
 	}
 }

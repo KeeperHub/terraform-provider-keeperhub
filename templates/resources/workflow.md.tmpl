@@ -46,7 +46,8 @@ and the next change to it fails until the file is fixed. Deprecated actions are 
 as warnings. A number too large for KeeperHub to store, such as `1e400`, is refused before
 anything is sent.
 
-The check needs an API key that can write workflows. With a read-only key, the plan shows a
+The check needs an API key that can write workflows. When KeeperHub refuses it, because the key
+can only read or an access proxy in front of the host refused the request, the plan shows a
 warning that the definition could not be checked, and KeeperHub checks it when the change is
 applied.
 

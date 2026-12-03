@@ -27,10 +27,11 @@ type fakeAPI struct {
 	// are not available to it.
 	orgAlertsHidden bool
 	// orgPuts records every organization failure alert save, in order.
-	orgPuts      []keeperhub.OrgFailureAlertsInput
-	workflows    []keeperhub.Workflow
-	members      map[string]string
-	integrations []keeperhub.Integration
+	orgPuts []keeperhub.OrgFailureAlertsInput
+	// userOrganizationID, when set, is the organizationId GET /api/user reports for the API key.
+	userOrganizationID *string
+	members            map[string]string
+	integrations       []keeperhub.Integration
 	// integrationConfigs holds each integration's stored config, secrets included.
 	integrationConfigs map[string]map[string]any
 	// integrationWrites records the body of every integration create and update, in order.
@@ -147,8 +148,12 @@ func (f *fakeServer) serveAPI(w http.ResponseWriter, r *http.Request) bool {
 		a.serveProjects(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/projects"), "/"))
 	case p == "/api/tags" || strings.HasPrefix(p, "/api/tags/"):
 		a.serveTags(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/tags"), "/"))
-	case p == "/api/workflows" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, append([]keeperhub.Workflow{}, a.workflows...))
+	case p == "/api/user" && r.Method == http.MethodGet:
+		user := map[string]any{"id": "user_owner", "name": "Ada", "isAnonymous": false}
+		if a.userOrganizationID != nil {
+			user["organizationId"] = *a.userOrganizationID
+		}
+		writeJSON(w, http.StatusOK, user)
 	case strings.HasPrefix(p, "/api/organizations/") && strings.HasSuffix(p, "/failure-alerts"):
 		a.serveOrgAlerts(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/api/organizations/"), "/failure-alerts"))
 	case strings.HasPrefix(p, "/api/workflows/") && strings.HasSuffix(p, "/failure-alerts"):

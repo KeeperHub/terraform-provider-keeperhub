@@ -82,7 +82,7 @@ func describeAPIError(e *keeperhub.APIError, notFound string) string {
 	case http.StatusNotFound:
 		lead = notFound
 	case http.StatusServiceUnavailable:
-		lead = "KeeperHub is busy and the retries ran out. Try again shortly."
+		lead = "KeeperHub is busy. Try again shortly."
 	case http.StatusConflict, http.StatusPreconditionFailed:
 		lead = "The object changed on KeeperHub since Terraform last read it. Refresh and try again."
 	default:

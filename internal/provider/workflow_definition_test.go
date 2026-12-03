@@ -2,10 +2,12 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/keeperhub/keeperhub-go"
 )
 
 func TestDefinitionSemanticEquality(t *testing.T) {
@@ -87,5 +89,48 @@ func TestDefinitionTextKeepsCharacters(t *testing.T) {
 	}
 	if !strings.Contains(text, `"x < 1 && y > 2"`) {
 		t.Fatalf("text = %s, want the condition unescaped", text)
+	}
+}
+
+func TestDescribeCompletion(t *testing.T) {
+	t.Parallel()
+	node := func(id, config string) string {
+		return fmt.Sprintf(`{"id":%q,"type":"action","data":{"label":"","type":"action","config":%s}}`, id, config)
+	}
+	def := func(nodes ...string) keeperhub.WorkflowDefinition {
+		return keeperhub.WorkflowDefinition{Nodes: []byte("[" + strings.Join(nodes, ",") + "]"), Edges: []byte("[]")}
+	}
+	many := make([]string, 0, 150)
+	for i := range 150 {
+		many = append(many, node(fmt.Sprintf("n%d", i), `{}`))
+	}
+
+	if got := describeCompletion(def(node("a", `{}`)), def(node("a", `{}`))); got != "" {
+		t.Fatalf("equal definitions described as %q", got)
+	}
+	if got := describeCompletion(def(node("a", `{}`)), keeperhub.WorkflowDefinition{}); got != "" {
+		t.Fatalf("an unreadable canonical form described as %q", got)
+	}
+
+	got := describeCompletion(def(node("a", `{"x":1}`)), def(node("a", `{"a.b":"", "x":2}`)))
+	for _, want := range []string{
+		`nodes[0].data.config["a.b"] (added), nodes[0].data.config.x (changed).`,
+		"Canonical form:",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("description = %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "first") {
+		t.Fatalf("a short list was described as cut: %q", got)
+	}
+
+	got = describeCompletion(def(many[0]), def(many...))
+	if !strings.Contains(got, "(first 100 differences)") || !strings.Contains(got, "nodes[100] (added).") ||
+		strings.Contains(got, "nodes[101]") {
+		t.Fatalf("description = %q, want the first 100 differences", got)
+	}
+	if strings.Contains(got, "Canonical form:") {
+		t.Fatal("a large canonical form was quoted")
 	}
 }

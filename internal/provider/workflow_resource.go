@@ -70,10 +70,11 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Optional:    true,
 			},
 			"enabled": schema.BoolAttribute{
-				Description: descWorkflowEnabled + " Defaults to false.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(false),
+				Description: descWorkflowEnabled + " Leave it unset to let the app control it: Terraform " +
+					"then keeps the value the workflow has, and a new workflow starts disabled.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{enabledWhenUnset{}},
 			},
 			"project_id": schema.StringAttribute{
 				Description: descWorkflowProjectID + " Leave it unset for no project.",
@@ -483,6 +484,31 @@ func (r *workflowResource) ImportState(ctx context.Context, req resource.ImportS
 // warningDefaultNodes is the canonicalize warning that an empty definition would be saved
 // with a default trigger and action, which holds for the editor but not for PUT by key.
 const warningDefaultNodes = "DEFAULT_NODES"
+
+// enabledWhenUnset plans the state's enabled when the configuration leaves it unset, so the
+// app owns it, and false for a new workflow.
+type enabledWhenUnset struct{}
+
+var _ planmodifier.Bool = enabledWhenUnset{}
+
+func (enabledWhenUnset) Description(_ context.Context) string {
+	return "When unset, keeps the workflow's current value, and false on create."
+}
+
+func (m enabledWhenUnset) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (enabledWhenUnset) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	if req.StateValue.IsNull() {
+		resp.PlanValue = types.BoolValue(false)
+		return
+	}
+	resp.PlanValue = req.StateValue
+}
 
 // isForbidden reports whether err is a 403, such as an API key without write access.
 func isForbidden(err error) bool {

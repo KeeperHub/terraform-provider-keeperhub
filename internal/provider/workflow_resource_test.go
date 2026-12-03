@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -295,6 +296,121 @@ func TestWorkflowResourceDrift(t *testing.T) {
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(testWorkflowAddr, plancheck.ResourceActionUpdate)},
 				},
 				Check: sameAs(t, srv, testWorkflowKey, baseDefinition()),
+			},
+		},
+	})
+}
+
+// liveEnabled fails unless the live workflow under testWorkflowKey has the given enabled.
+func liveEnabled(srv *fakeServer, want bool) tfresource.TestCheckFunc {
+	return func(*terraform.State) error {
+		live := srv.workflows.live(testWorkflowKey)
+		if live == nil || live.Enabled != want {
+			return fmt.Errorf("live workflow = %+v, want enabled %t", live, want)
+		}
+		return nil
+	}
+}
+
+func setEnabled(enabled bool) func(*fakeWorkflow) {
+	return func(wf *fakeWorkflow) { wf.Enabled = enabled }
+}
+
+func expectEnabled(want bool) []statecheck.StateCheck {
+	return []statecheck.StateCheck{statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("enabled"), knownvalue.Bool(want))}
+}
+
+// With enabled unset the app owns it: a new workflow starts disabled, a toggle in the UI is
+// no drift, and other changes send the value the workflow has.
+func TestWorkflowResourceEnabledUnset(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	changed := definitionWith("2", "<", "web3/check-balance")
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{
+				Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), "")),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("enabled"), knownvalue.Bool(false))},
+				},
+				ConfigStateChecks: expectEnabled(false),
+				Check:             liveEnabled(srv, false),
+			},
+			{
+				PreConfig: func() { srv.workflows.mutate(t, setEnabled(true)) },
+				Config:    workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), "")),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: expectEnabled(true),
+				Check:             liveEnabled(srv, true),
+			},
+			{
+				Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance renamed", baseDefinition(), "")),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(testWorkflowAddr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("enabled"), knownvalue.Bool(true)),
+					},
+				},
+				ConfigStateChecks: expectEnabled(true),
+				Check:             liveEnabled(srv, true),
+			},
+			{
+				PreConfig: func() { srv.workflows.mutate(t, setEnabled(false)) },
+				Config:    workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance renamed", changed, "")),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(testWorkflowAddr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("enabled"), knownvalue.Bool(false)),
+					},
+				},
+				ConfigStateChecks: expectEnabled(false),
+				Check:             tfresource.ComposeAggregateTestCheckFunc(liveEnabled(srv, false), sameAs(t, srv, testWorkflowKey, changed)),
+			},
+		},
+	})
+}
+
+// With enabled set Terraform manages it, and a toggle in the UI is drift it puts back.
+func TestWorkflowResourceEnabledSet(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	withEnabled := func(extra string) string {
+		return workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), extra))
+	}
+	update := tfresource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(testWorkflowAddr, plancheck.ResourceActionUpdate)},
+	}
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: withEnabled("enabled = true"), ConfigStateChecks: expectEnabled(true), Check: liveEnabled(srv, true)},
+			{
+				PreConfig:         func() { srv.workflows.mutate(t, setEnabled(false)) },
+				Config:            withEnabled("enabled = true"),
+				ConfigPlanChecks:  update,
+				ConfigStateChecks: expectEnabled(true),
+				Check:             liveEnabled(srv, true),
+			},
+			{Config: withEnabled("enabled = false"), ConfigPlanChecks: update, ConfigStateChecks: expectEnabled(false), Check: liveEnabled(srv, false)},
+			{
+				PreConfig:         func() { srv.workflows.mutate(t, setEnabled(true)) },
+				Config:            withEnabled("enabled = false"),
+				ConfigPlanChecks:  update,
+				ConfigStateChecks: expectEnabled(false),
+				Check:             liveEnabled(srv, false),
+			},
+			{
+				// Removing enabled hands it back to the app without a write.
+				Config: withEnabled(""),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: expectEnabled(false),
 			},
 		},
 	})
@@ -728,6 +844,68 @@ import {
 
 	if n := len(srv.puts("/api/workflows/by-key/" + testWorkflowKey)); n != 0 {
 		t.Fatalf("import wrote the workflow %d times, want never", n)
+	}
+}
+
+// Importing a running workflow with enabled unset leaves it running.
+func TestWorkflowResourceImportEnabledUnset(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	srv.workflows.seed(t, testWorkflowKey, "Low balance", baseDefinition())
+	srv.workflows.mutate(t, setEnabled(true))
+	config := workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{
+				Config: workflowConfig(srv.URL, fmt.Sprintf(`
+import {
+  to = keeperhub_workflow.test
+  id = %q
+}
+`, testWorkflowKey)+workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), "")),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(testWorkflowAddr, plancheck.ResourceActionNoop)},
+				},
+				ConfigStateChecks: expectEnabled(true),
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: liveEnabled(srv, true),
+			},
+		},
+	})
+
+	if n := len(srv.puts("/api/workflows/by-key/" + testWorkflowKey)); n != 0 {
+		t.Fatalf("import wrote the workflow %d times, want never", n)
+	}
+}
+
+func TestEnabledWhenUnset(t *testing.T) {
+	t.Parallel()
+	unknown, null := types.BoolUnknown(), types.BoolNull()
+	cases := map[string]struct {
+		config, state, plan, want types.Bool
+	}{
+		"unset on create":       {config: null, state: null, plan: unknown, want: types.BoolValue(false)},
+		"unset keeps state":     {config: null, state: types.BoolValue(true), plan: unknown, want: types.BoolValue(true)},
+		"set wins over state":   {config: types.BoolValue(false), state: types.BoolValue(true), plan: types.BoolValue(false), want: types.BoolValue(false)},
+		"unknown stays unknown": {config: unknown, state: types.BoolValue(true), plan: unknown, want: unknown},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			req := planmodifier.BoolRequest{ConfigValue: tc.config, StateValue: tc.state, PlanValue: tc.plan}
+			resp := planmodifier.BoolResponse{PlanValue: tc.plan}
+			enabledWhenUnset{}.PlanModifyBool(context.Background(), req, &resp)
+			if !resp.PlanValue.Equal(tc.want) {
+				t.Fatalf("plan = %s, want %s", resp.PlanValue, tc.want)
+			}
+		})
 	}
 }
 

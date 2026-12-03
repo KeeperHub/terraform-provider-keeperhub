@@ -17,7 +17,8 @@ resource "keeperhub_workflow" "low_balance" {
   key         = "treasury/low-balance-alert"
   name        = "Low balance alert"
   description = "Checks the treasury wallet every hour."
-  enabled     = true
+  # Set enabled to manage it here, or leave it unset to let the app control it.
+  enabled = true
 
   # A file exported from the workflow editor works as is.
   definition = file("${path.module}/workflow.json")
@@ -133,7 +134,8 @@ definition. An exported workflow that already uses the integration shows its ID.
 Every refresh reads the workflow by its ID. A change made outside Terraform, in the editor or
 through the API, shows up in the next plan as a difference on the attributes it touched, and
 `terraform apply` puts the configured values back. A key renamed in the editor shows up as a
-change on `key`, which is renamed back in place.
+change on `key`, which is renamed back in place. An `enabled` left unset is the exception, as
+described below.
 
 A workflow deleted outside Terraform is removed from state, and the next plan creates it again.
 
@@ -144,25 +146,25 @@ workflow after Terraform refreshed it and before the apply writes, KeeperHub ref
 nothing is overwritten. The apply fails with a message that the workflow was changed outside
 Terraform since the last refresh. Run `terraform plan` again to see the change, then apply.
 
-## Workflows turned on and off in the editor
+## Workflows turned on and off in the app
 
-When people turn workflows on and off in the editor and Terraform should not undo it, ignore
-`enabled`:
+Leave `enabled` unset to let the app control it:
 
 ```terraform
 resource "keeperhub_workflow" "low_balance" {
   key        = "treasury/low-balance-alert"
   name       = "Low balance alert"
   definition = file("${path.module}/workflow.json")
-
-  lifecycle {
-    ignore_changes = [enabled]
-  }
 }
 ```
 
-Every write replaces the whole workflow, so an ignored `enabled` is sent with the value Terraform
-last read.
+Terraform then keeps the value the workflow has. Turning it on or off in the app is not drift,
+and a change to another argument sends the workflow's current value, since every write replaces
+the whole workflow. A new workflow starts disabled, and an imported one stays as it is.
+
+Set `enabled` to have Terraform manage it. A workflow turned on or off in the app then shows up
+as a difference, and the next apply puts the configured value back. Removing `enabled` from the
+configuration later hands it back to the app without changing it.
 
 ## Creating and deleting
 
@@ -185,7 +187,7 @@ to delete the history too.
 ### Optional
 
 - `description` (String) Description of the workflow.
-- `enabled` (Boolean) Whether the workflow runs on its trigger. Defaults to false.
+- `enabled` (Boolean) Whether the workflow runs on its trigger. Leave it unset to let the app control it: Terraform then keeps the value the workflow has, and a new workflow starts disabled.
 - `project_id` (String) ID of the project the workflow belongs to. Leave it unset for no project.
 - `purge_history_on_destroy` (Boolean) Whether destroying the workflow also deletes its run history. Defaults to false, which keeps the history.
 - `tag_id` (String) ID of the tag on the workflow. Leave it unset for no tag.

@@ -343,15 +343,35 @@ func orArray(raw json.RawMessage) json.RawMessage {
 // serveCanonicalize answers like the route, plus a deprecation warning for fakeDeprecatedValue
 // and a refusal without issues for fakeRefusedValue.
 func (s *fakeWorkflows) serveCanonicalize(w http.ResponseWriter, r *http.Request) {
-	if s.canonicalizeStatus != 0 {
-		writeJSON(w, s.canonicalizeStatus, map[string]any{"error": http.StatusText(s.canonicalizeStatus)})
+	switch s.canonicalizeStatus {
+	case 0:
+	case http.StatusForbidden:
+		// The scope check answers in its own shape, not the envelope.
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":     "insufficient_scope",
+			"message":   "This endpoint requires the `mcp:write` scope. This credential is allowed `mcp:read`. Retrying will not widen it.",
+			"retryable": false, "required_scope": "mcp:write", "granted_scope": "mcp:read",
+		})
+		return
+	case http.StatusUnauthorized:
+		writeEnvelope(w, http.StatusUnauthorized, "unauthorized", "Invalid API key.")
+		return
+	default:
+		writeEnvelope(w, s.canonicalizeStatus, "internal_error", "Failed to canonicalize workflow")
+		return
+	}
+	if r.ContentLength > fakeMaxDefinitionBytes {
+		writeEnvelope(w, http.StatusRequestEntityTooLarge, "payload_too_large",
+			fmt.Sprintf("Definition too large: %d bytes > %d bytes", r.ContentLength, fakeMaxDefinitionBytes))
 		return
 	}
 	var body map[string]json.RawMessage
-	if json.NewDecoder(r.Body).Decode(&body) != nil || !isJSONArray(body["nodes"]) || !isJSONArray(body["edges"]) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "INVALID_REQUEST", "message": "`nodes` and `edges` must be arrays of objects.",
-		})
+	if json.NewDecoder(r.Body).Decode(&body) != nil || body == nil {
+		writeEnvelope(w, http.StatusBadRequest, "invalid_input", "The request body is not valid JSON.")
+		return
+	}
+	if !isJSONObjectArray(body["nodes"]) || !isJSONObjectArray(body["edges"]) {
+		writeEnvelope(w, http.StatusBadRequest, "invalid_input", "`nodes` and `edges` must be arrays of objects.")
 		return
 	}
 	s.canonicalizeBodies = append(s.canonicalizeBodies, body)
@@ -392,6 +412,23 @@ func (s *fakeWorkflows) serveCanonicalize(w http.ResponseWriter, r *http.Request
 		"issues":      issues,
 		"warnings":    warnings,
 	})
+}
+
+// fakeMaxDefinitionBytes is the body size above which canonicalize answers 413.
+const fakeMaxDefinitionBytes = 1 << 20
+
+func isJSONObjectArray(raw json.RawMessage) bool {
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return false
+	}
+	for _, item := range items {
+		trimmed := bytes.TrimSpace(item)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *fakeWorkflows) sendCanonical(w http.ResponseWriter, body map[string]any) {

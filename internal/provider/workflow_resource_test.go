@@ -1630,6 +1630,53 @@ func TestWorkflowModifyPlanWithReadOnlyKey(t *testing.T) {
 	}
 }
 
+// The definition check's errors come in the standard envelope and keep its code and request id.
+func TestWorkflowModifyPlanCheckErrors(t *testing.T) {
+	t.Parallel()
+	huge := strings.Replace(baseDefinition(), `"label": "Every hour"`,
+		`"label": "Every hour", "note": "`+strings.Repeat("x", fakeMaxDefinitionBytes)+`"`, 1)
+	cases := map[string]struct {
+		definition string
+		status     int
+		want       []string
+	}{
+		"malformed body": {
+			definition: `{"nodes": [1], "edges": []}`,
+			want: []string{"KeeperHub returned an error.", "HTTP 400: invalid_input: `nodes` and `edges` must be arrays of objects.",
+				"Error code: invalid_input", "Request ID: req_400"},
+		},
+		"body too large": {
+			definition: huge,
+			want: []string{"HTTP 413: payload_too_large: Definition too large:", "bytes > 1048576 bytes",
+				"Error code: payload_too_large", "Request ID: req_413"},
+		},
+		"server error": {
+			definition: baseDefinition(),
+			status:     http.StatusInternalServerError,
+			want: []string{"KeeperHub returned an error.", "HTTP 500: internal_error: Failed to canonicalize workflow",
+				"Error code: internal_error", "Request ID: req_500"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newFakeServer(t)
+			srv.workflows.failCanonicalize(tc.status)
+
+			resp := newHarness(t, srv).modifyPlan(plannedWorkflow(tc.definition), nil)
+			errs := resp.Diagnostics.Errors()
+			if len(errs) != 1 || errs[0].Summary() != "Unable to check the workflow definition" {
+				t.Fatalf("errors = %v, want one definition check error", errs)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(errs[0].Detail(), want) {
+					t.Errorf("detail = %q, want it to contain %q", errs[0].Detail(), want)
+				}
+			}
+		})
+	}
+}
+
 // A 401 is an invalid or revoked key, not a read-only one, so the plan fails.
 func TestWorkflowModifyPlanWithRejectedKey(t *testing.T) {
 	t.Parallel()

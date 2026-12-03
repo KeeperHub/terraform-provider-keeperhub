@@ -309,10 +309,12 @@ func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 
+	prior := state.Description
 	state.setFromServer(w, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	state.unsetEmptyDescription(prior)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -473,6 +475,7 @@ func (r *workflowResource) ImportState(ctx context.Context, req resource.ImportS
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	state.unsetEmptyDescription(types.StringNull())
 	state.PurgeHistoryOnDestroy = types.BoolValue(false)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

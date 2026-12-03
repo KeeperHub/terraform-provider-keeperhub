@@ -542,6 +542,106 @@ func TestWorkflowResourceInvalidArguments(t *testing.T) {
 	})
 }
 
+// Removing a description from the config clears it on the server.
+func TestWorkflowResourceDescriptionRemoved(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), `description = "x"`))},
+			{
+				Config: workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), "")),
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(testWorkflowAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: func(*terraform.State) error {
+					if live := srv.workflows.live(testWorkflowKey); live == nil || live.Description != nil {
+						return fmt.Errorf("stored description = %v, want null", live.Description)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// The editor saving an empty description is no change for a config without one.
+func TestWorkflowResourceEmptyDescriptionFromEditor(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	config := workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					srv.workflows.mutate(t, func(wf *fakeWorkflow) { empty := ""; wf.Description = &empty })
+				},
+				Config: config,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+// A real description added in the editor is drift for a config without one.
+func TestWorkflowResourceDescriptionAddedInEditor(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	config := workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), ""))
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					srv.workflows.mutate(t, func(wf *fakeWorkflow) { added := "added in the editor"; wf.Description = &added })
+				},
+				Config: config,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(testWorkflowAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: func(*terraform.State) error {
+					if live := srv.workflows.live(testWorkflowKey); live == nil || live.Description != nil {
+						return fmt.Errorf("stored description = %v, want null", live.Description)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// A description set to "" elsewhere still shows as a change when the config sets one.
+func TestWorkflowResourceDescriptionClearedInEditor(t *testing.T) {
+	t.Parallel()
+	srv := newFakeServer(t)
+	config := workflowConfig(srv.URL, workflowHCL(testWorkflowKey, "Low balance", baseDefinition(), `description = "x"`))
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					srv.workflows.mutate(t, func(wf *fakeWorkflow) { empty := ""; wf.Description = &empty })
+				},
+				Config: config,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(testWorkflowAddr, plancheck.ResourceActionUpdate)},
+				},
+			},
+		},
+	})
+}
+
 // The server stores an empty description as is, so it round-trips without a diff.
 func TestWorkflowResourceEmptyDescription(t *testing.T) {
 	t.Parallel()
@@ -586,6 +686,9 @@ func TestWorkflowResourceImportCommand(t *testing.T) {
 							return fmt.Errorf("%s = %q, want %q", k, attrs[k], v)
 						}
 					}
+					if v, ok := attrs["description"]; ok {
+						return fmt.Errorf("description = %q, want the editor's empty description read as unset", v)
+					}
 					return nil
 				},
 			},
@@ -617,6 +720,7 @@ import {
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("id"), knownvalue.StringExact("wf_1")),
+					statecheck.ExpectKnownValue(testWorkflowAddr, tfjsonpath.New("description"), knownvalue.Null()),
 				},
 			},
 		},

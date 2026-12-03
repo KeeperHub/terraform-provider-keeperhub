@@ -566,7 +566,8 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// seed stores a live workflow out of band and returns its id.
+// seed stores a live workflow the way the editor creates one, with an empty description,
+// and returns its id.
 func (s *fakeWorkflows) seed(t *testing.T, key, name, definition string) string {
 	t.Helper()
 	def, err := parseDefinition(definition)
@@ -577,9 +578,10 @@ func (s *fakeWorkflows) seed(t *testing.T, key, name, definition string) string 
 	defer s.mu.Unlock()
 	s.nextID++
 	nodes, edges := fakeSanitize(def.Nodes, def.Edges)
+	description := ""
 	wf := &fakeWorkflow{
-		ID: fmt.Sprintf("wf_%d", s.nextID), Key: &key, Name: name, Nodes: nodes, Edges: edges,
-		WorkflowType: fakeWorkflowType(nodes, "read"),
+		ID: fmt.Sprintf("wf_%d", s.nextID), Key: &key, Name: name, Description: &description,
+		Nodes: nodes, Edges: edges, WorkflowType: fakeWorkflowType(nodes, "read"),
 	}
 	wf.CreatedAt = s.tick()
 	wf.UpdatedAt = wf.CreatedAt

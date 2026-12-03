@@ -74,6 +74,15 @@ func (m *workflowModel) setFromServer(w *keeperhub.Workflow, diags *diag.Diagnos
 	m.DisabledReason = types.StringPointerValue(w.Meta.DisabledReason)
 }
 
+// unsetEmptyDescription reads the server's "" description as unset when prior, the value
+// Terraform held before, was unset too. The editor saves "" for no description, and Terraform
+// would otherwise plan an update whose "" to null change it does not display.
+func (m *workflowModel) unsetEmptyDescription(prior types.String) {
+	if prior.IsNull() && !m.Description.IsNull() && m.Description.ValueString() == "" {
+		m.Description = types.StringNull()
+	}
+}
+
 // input is the full desired state a PUT by key sends.
 func (m *workflowModel) input() (keeperhub.WorkflowInput, error) {
 	def, err := parseDefinition(m.Definition.ValueString())

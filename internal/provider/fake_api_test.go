@@ -62,11 +62,11 @@ func newFakeAPI() fakeAPI {
 		},
 		members: map[string]string{"user_owner": "owner", "user_admin": "admin", "user_member": "member"},
 		integrations: []keeperhub.Integration{
-			{ID: "int_slack", Name: "Team Slack", Type: "slack", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-02T00:00:00Z"},
+			{ID: "int_slack", Name: "Team Slack", Type: "slack", IsManaged: true, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-02T00:00:00Z"},
 			{ID: "int_discord", Name: "Alerts", Type: "discord", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"},
 			{ID: "int_shared_1", Name: "Shared", Type: "slack", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"},
 			{ID: "int_shared_2", Name: "Shared", Type: "slack", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"},
-			{ID: "int_wallet", Name: "Alerts", Type: "web3", IsManaged: true, Address: &wallet, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"},
+			{ID: "int_wallet", Name: "Alerts", Type: "web3", Address: &wallet, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"},
 		},
 		actions: map[string]keeperhub.ActionSchema{
 			"web3.read-contract": {

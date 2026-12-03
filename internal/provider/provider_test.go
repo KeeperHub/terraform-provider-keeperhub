@@ -316,6 +316,99 @@ func TestResolveSettingsRejectsEmptyHeaderValues(t *testing.T) {
 	}
 }
 
+func TestResolveSettingsEmptyHeaderNextToItsCaseTwin(t *testing.T) {
+	t.Parallel()
+	for range 20 {
+		cfg, diags := resolveSettings(modelWith("key", "", map[string]string{"X-A": " ", "x-a": "v"}), emptyEnv)
+		if len(diags.Errors()) != 1 {
+			t.Fatalf("diagnostics = %v, want exactly one error", diags)
+		}
+		if got := diags.Errors()[0]; got.Summary() != "Empty header value" || !attachedTo(got, path.Root("headers").AtMapKey("X-A")) {
+			t.Fatalf("got %q: %q, want the empty value error on headers[\"X-A\"]", got.Summary(), got.Detail())
+		}
+		if cfg.Headers["x-a"] != "v" {
+			t.Fatalf("headers = %v, want x-a kept", cfg.Headers)
+		}
+	}
+}
+
+func TestResolveSettingsRejectsInvalidHeaderNames(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"Bad Name", "", "X-A:b", "X\nY"} {
+		_, diags := resolveSettings(modelWith("key", "", map[string]string{name: "s3cret-value"}), emptyEnv)
+		if len(diags.Errors()) != 1 {
+			t.Fatalf("name %q: diagnostics = %v, want one error", name, diags)
+		}
+		got := diags.Errors()[0]
+		if got.Summary() != "Invalid header name" || !strings.Contains(got.Detail(), fmt.Sprintf("%q", name)) ||
+			!attachedTo(got, path.Root("headers").AtMapKey(name)) {
+			t.Fatalf("name %q: got %q: %q, want an invalid name error naming it", name, got.Summary(), got.Detail())
+		}
+		if strings.Contains(got.Detail(), "s3cret") {
+			t.Fatalf("name %q: diagnostic leaks the value: %q", name, got.Detail())
+		}
+	}
+}
+
+// Values with a line break inside cannot be sent; the errors name the setting and hide the value.
+func TestResolveSettingsRejectsUnsendableValues(t *testing.T) {
+	t.Parallel()
+	const secret = "s3cret\nrest"
+	cases := map[string]struct {
+		apiKey  string
+		headers map[string]string
+		env     map[string]string
+		summary string
+		at      path.Path
+		names   string
+	}{
+		"header value": {
+			apiKey: "key", headers: map[string]string{"X-Token": "a\nb" + secret},
+			summary: "Invalid header value", at: path.Root("headers").AtMapKey("X-Token"), names: "Header X-Token",
+		},
+		"api_key in config": {apiKey: secret, summary: "Invalid KeeperHub API key", at: path.Root("api_key"), names: "api_key"},
+		"api key in env": {
+			env:     map[string]string{envAPIKey: secret},
+			summary: "Invalid KeeperHub API key", at: path.Root("api_key"), names: envAPIKey,
+		},
+		"api key in cli env": {
+			env:     map[string]string{envCLIAPIKey: secret},
+			summary: "Invalid KeeperHub API key", at: path.Root("api_key"), names: envCLIAPIKey,
+		},
+		"access client secret": {
+			apiKey: "key", env: map[string]string{"KEEPERHUB_CF_ACCESS_CLIENT_ID": "id", "KEEPERHUB_CF_ACCESS_CLIENT_SECRET": secret},
+			summary: "Invalid Cloudflare Access variable", names: "KEEPERHUB_CF_ACCESS_CLIENT_SECRET",
+		},
+		"access client id": {
+			apiKey: "key", env: map[string]string{"KEEPERHUB_CF_ACCESS_CLIENT_ID": secret, "KEEPERHUB_CF_ACCESS_CLIENT_SECRET": "s"},
+			summary: "Invalid Cloudflare Access variable", names: "KEEPERHUB_CF_ACCESS_CLIENT_ID",
+		},
+		"access cookie": {
+			apiKey: "key", env: map[string]string{"KEEPERHUB_CF_AUTHORIZATION": secret},
+			summary: "Invalid Cloudflare Access variable", names: "KEEPERHUB_CF_AUTHORIZATION",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, diags := resolveSettings(modelWith(tc.apiKey, "", tc.headers), mapEnv(tc.env))
+			if len(diags.Errors()) != 1 {
+				t.Fatalf("diagnostics = %v, want one error", diags)
+			}
+			got := diags.Errors()[0]
+			if got.Summary() != tc.summary || !strings.HasPrefix(got.Detail(), tc.names+" contains a character") {
+				t.Fatalf("got %q: %q, want %q naming %s", got.Summary(), got.Detail(), tc.summary, tc.names)
+			}
+			if len(tc.at.Steps()) > 0 && !attachedTo(got, tc.at) {
+				t.Fatalf("error is not attached to %s: %v", tc.at, got)
+			}
+			if strings.Contains(got.Detail(), "s3cret") {
+				t.Fatalf("diagnostic leaks the value: %q", got.Detail())
+			}
+		})
+	}
+}
+
 func TestResolveSettingsRejectsInvalidHosts(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {

@@ -29,7 +29,10 @@ For Cloudflare Access, the provider also reads credentials from these environmen
   `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. Both must be set.
 - `KEEPERHUB_CF_AUTHORIZATION` is sent as the `CF_Authorization` cookie.
 
-A header set in `headers` wins over one from the environment with the same name.
+A header set in `headers` wins over one from the environment with the same name. Surrounding
+whitespace is removed from the API key, the host and every header value, so a value read with
+`file()` works as it is. A header in `headers` that is left empty is an error, and an empty
+environment variable counts as unset.
 
 The provider makes no request while it is configured; the first request happens when a data
 source or resource is read.

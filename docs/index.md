@@ -29,7 +29,10 @@ For Cloudflare Access, the provider also reads credentials from these environmen
   `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. Both must be set.
 - `KEEPERHUB_CF_AUTHORIZATION` is sent as the `CF_Authorization` cookie.
 
-A header set in `headers` wins over one from the environment with the same name.
+A header set in `headers` wins over one from the environment with the same name. Surrounding
+whitespace is removed from the API key, the host and every header value, so a value read with
+`file()` works as it is. A header in `headers` that is left empty is an error, and an empty
+environment variable counts as unset.
 
 The provider makes no request while it is configured; the first request happens when a data
 source or resource is read.
@@ -55,5 +58,5 @@ provider "keeperhub" {}
 ### Optional
 
 - `api_key` (String, Sensitive) KeeperHub API key used as a Bearer token. API keys are scoped to one organization, so every request acts on that organization. Can also be set with the KEEPERHUB_API_KEY environment variable, or KH_API_KEY as the kh CLI uses. One of them is required. Surrounding whitespace, such as the newline a key read with file() keeps, is removed.
-- `headers` (Map of String, Sensitive) Extra HTTP headers sent on every request, for example the credentials an access proxy in front of KeeperHub expects. Cloudflare Access credentials are also read from the environment: KEEPERHUB_CF_ACCESS_CLIENT_ID and KEEPERHUB_CF_ACCESS_CLIENT_SECRET (both required) are sent as CF-Access-Client-Id and CF-Access-Client-Secret, and KEEPERHUB_CF_AUTHORIZATION is sent as the CF_Authorization cookie. A header set here wins over one from the environment with the same name. Authorization, User-Agent and KeeperHub-Version are set by the provider and cannot be overridden.
+- `headers` (Map of String, Sensitive) Extra HTTP headers sent on every request, for example the credentials an access proxy in front of KeeperHub expects. Cloudflare Access credentials are also read from the environment: KEEPERHUB_CF_ACCESS_CLIENT_ID and KEEPERHUB_CF_ACCESS_CLIENT_SECRET (both required) are sent as CF-Access-Client-Id and CF-Access-Client-Secret, and KEEPERHUB_CF_AUTHORIZATION is sent as the CF_Authorization cookie. A header set here wins over one from the environment with the same name. Surrounding whitespace, such as the newline a value read with file() keeps, is removed from every value; a header set here that is left empty is an error, and an empty environment variable counts as unset. Authorization, User-Agent and KeeperHub-Version are set by the provider and cannot be overridden.
 - `host` (String) KeeperHub host or base URL, for example app.keeperhub.com or https://keeperhub.example.com. A host without a scheme uses https. http is only accepted for a loopback address (localhost, 127.0.0.0/8 or ::1), and credentials (user:password@) are rejected. Can also be set with the KEEPERHUB_HOST environment variable, or KH_HOST as the kh CLI uses. Defaults to app.keeperhub.com.

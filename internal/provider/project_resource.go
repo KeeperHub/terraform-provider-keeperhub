@@ -152,9 +152,7 @@ func (r *projectResource) Read(ctx context.Context, req resource.ReadRequest, re
 
 	project, err := r.data.Client.GetProject(ctx, state.ID.ValueString())
 	if keeperhub.IsNotFound(err) {
-		tflog.Info(ctx, "KeeperHub project no longer exists, removing it from state",
-			map[string]any{"project_id": state.ID.ValueString()})
-		resp.State.RemoveResource(ctx)
+		removeDeleted(ctx, resp, "project", state.ID.ValueString(), "it was")
 		return
 	}
 	if err != nil {

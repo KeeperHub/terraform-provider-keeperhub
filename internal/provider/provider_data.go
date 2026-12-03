@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/keeperhub/keeperhub-go"
 )
 
@@ -44,6 +45,17 @@ func addNotConfiguredError(diags *diag.Diagnostics) {
 		"The provider configuration depends on values that are not known yet, so this cannot run "+
 			"during this plan. Apply the resources it depends on first.",
 	)
+}
+
+// removeDeleted drops a resource from state on a read that found its object deleted outside
+// Terraform, and warns, so the next plan's create is not a surprise. removed is the subject and
+// verb of what left state, such as "it was".
+func removeDeleted(ctx context.Context, resp *resource.ReadResponse, kind, id, removed string) {
+	resp.Diagnostics.AddWarning(
+		"KeeperHub "+kind+" no longer exists",
+		fmt.Sprintf("The %s %s no longer exists, so %s removed from state.", kind, id, removed),
+	)
+	resp.State.RemoveResource(ctx)
 }
 
 // addAPIError appends a diagnostic for err, the result of the operation named by summary,

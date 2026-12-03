@@ -244,9 +244,7 @@ func (r *failureAlertResource) Read(ctx context.Context, req resource.ReadReques
 
 	current, err := r.data.Client.GetFailureAlerts(ctx, state.WorkflowID.ValueString())
 	if keeperhub.IsNotFound(err) {
-		tflog.Info(ctx, "Workflow failure alert settings are gone, removing them from state",
-			map[string]any{"workflow_id": state.WorkflowID.ValueString()})
-		resp.State.RemoveResource(ctx)
+		removeDeleted(ctx, resp, "workflow", state.WorkflowID.ValueString(), "its failure alert settings were")
 		return
 	}
 	if err != nil {

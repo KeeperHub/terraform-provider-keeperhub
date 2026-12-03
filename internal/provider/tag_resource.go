@@ -144,9 +144,7 @@ func (r *tagResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 
 	tag, err := r.data.Client.GetTag(ctx, state.ID.ValueString())
 	if keeperhub.IsNotFound(err) {
-		tflog.Info(ctx, "KeeperHub tag no longer exists, removing it from state",
-			map[string]any{"tag_id": state.ID.ValueString()})
-		resp.State.RemoveResource(ctx)
+		removeDeleted(ctx, resp, "tag", state.ID.ValueString(), "it was")
 		return
 	}
 	if err != nil {

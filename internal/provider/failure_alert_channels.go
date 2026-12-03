@@ -172,7 +172,7 @@ const discordGuidance = " A Discord channel takes no destination, so leave desti
 // reportSavedDifferently adds an error for each setting KeeperHub saved differently from the plan.
 func reportSavedDifferently(settings []savedSetting, diags *diag.Diagnostics) {
 	for _, s := range settings {
-		if s.planned.Equal(s.saved) {
+		if s.planned.IsUnknown() || s.planned.Equal(s.saved) {
 			continue
 		}
 		diags.AddAttributeError(path.Root(s.name), "KeeperHub saved a different failure alert setting", fmt.Sprintf(

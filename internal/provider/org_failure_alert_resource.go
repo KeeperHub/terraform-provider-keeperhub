@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
@@ -31,6 +32,9 @@ const (
 
 	orgFailureAlertNotFound = "Failure alerts are not available to this organization."
 
+	// recipientsDefaultKey is the private state key that records whether KeeperHub emails the owners.
+	recipientsDefaultKey = "recipients_default"
+
 	// KeeperHub's defaults, which leaving a setting out and destroying the resource restore.
 	orgAlertDefaultThreshold = 3
 	orgAlertDefaultTimeLimit = 360
@@ -40,6 +44,7 @@ var (
 	_ resource.Resource                   = (*orgFailureAlertResource)(nil)
 	_ resource.ResourceWithConfigure      = (*orgFailureAlertResource)(nil)
 	_ resource.ResourceWithImportState    = (*orgFailureAlertResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*orgFailureAlertResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*orgFailureAlertResource)(nil)
 )
 
@@ -124,9 +129,11 @@ func (r *orgFailureAlertResource) Schema(_ context.Context, _ resource.SchemaReq
 			"recipient_user_ids": schema.SetAttribute{
 				Description: "User ids of the organization members to email. The list must include an " +
 					"owner or admin who can receive email. Leave it out to email the owners, which " +
-					"keeps following a change of owners.",
+					"keeps following a change of owners; it then reads the current owners. A list of " +
+					"exactly the owners is stored as that default.",
 				ElementType: types.StringType,
 				Optional:    true,
+				Computed:    true,
 				Validators: []validator.Set{
 					setvalidator.SizeAtLeast(1),
 					setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1)),
@@ -153,6 +160,29 @@ func (r *orgFailureAlertResource) Schema(_ context.Context, _ resource.SchemaReq
 
 func (r *orgFailureAlertResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	validateFailureAlertChannels(ctx, req.Config, &resp.Diagnostics)
+}
+
+// ModifyPlan plans recipient_user_ids when the configuration leaves it out: the owners in state
+// while KeeperHub emails them, and otherwise a return to the owners.
+func (r *orgFailureAlertResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+		return
+	}
+	recipients := path.Root("recipient_user_ids")
+	var configured, prior types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, recipients, &configured)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, recipients, &prior)...)
+	isDefault, diags := req.Private.GetKey(ctx, recipientsDefaultKey)
+	resp.Diagnostics.Append(diags...)
+	switch {
+	case resp.Diagnostics.HasError() || !configured.IsNull() || prior.IsNull():
+		return
+	case string(isDefault) == "true":
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, recipients, prior)...)
+	default:
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, recipients, types.SetUnknown(types.StringType))...)
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("version"), types.Int64Unknown())...)
+	}
 }
 
 func (r *orgFailureAlertResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -182,7 +212,7 @@ func (r *orgFailureAlertResource) Create(ctx context.Context, req resource.Creat
 		addAPIError(&resp.Diagnostics, "Unable to read KeeperHub organization failure alert settings", err, orgFailureAlertNotFound)
 		return
 	}
-	r.save(ctx, orgID, plan, current.Version, current, &resp.State, &resp.Diagnostics)
+	r.save(ctx, orgID, plan, current.Version, current, &resp.State, resp.Private, &resp.Diagnostics)
 }
 
 func (r *orgFailureAlertResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -216,11 +246,12 @@ func (r *orgFailureAlertResource) Read(ctx context.Context, req resource.ReadReq
 		return
 	}
 
-	got, diags := orgFailureAlertModelFrom(ctx, orgID, current, state.RecipientUserIDs.IsNull())
+	got, diags := orgFailureAlertModelFrom(ctx, orgID, current)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	resp.Diagnostics.Append(setRecipientsDefault(ctx, resp.Private, current)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &got)...)
 }
 
@@ -246,7 +277,7 @@ func (r *orgFailureAlertResource) Update(ctx context.Context, req resource.Updat
 		addAPIError(&resp.Diagnostics, "Unable to read KeeperHub organization failure alert settings", err, orgFailureAlertNotFound)
 		return
 	}
-	r.save(ctx, orgID, plan, int(state.Version.ValueInt64()), current, &resp.State, &resp.Diagnostics)
+	r.save(ctx, orgID, plan, int(state.Version.ValueInt64()), current, &resp.State, resp.Private, &resp.Diagnostics)
 }
 
 func (r *orgFailureAlertResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -326,7 +357,7 @@ func (r *orgFailureAlertResource) organizationID(ctx context.Context, diags *dia
 
 // save PUTs plan with version, then stores what KeeperHub saved and reports any value it changed.
 func (r *orgFailureAlertResource) save(ctx context.Context, orgID string, plan orgFailureAlertModel, version int,
-	current *keeperhub.OrgFailureAlerts, state *tfsdk.State, diags *diag.Diagnostics,
+	current *keeperhub.OrgFailureAlerts, state *tfsdk.State, private privateStateSetter, diags *diag.Diagnostics,
 ) {
 	in, d := plan.input(ctx, version, current)
 	diags.Append(d...)
@@ -343,8 +374,9 @@ func (r *orgFailureAlertResource) save(ctx context.Context, orgID string, plan o
 	tflog.Debug(ctx, "Saved KeeperHub organization failure alert settings",
 		map[string]any{"organization_id": orgID, "version": saved.Version})
 
-	got, d := orgFailureAlertModelFrom(ctx, orgID, saved, plan.RecipientUserIDs.IsNull())
+	got, d := orgFailureAlertModelFrom(ctx, orgID, saved)
 	diags.Append(d...)
+	diags.Append(setRecipientsDefault(ctx, private, saved)...)
 	if diags.HasError() {
 		return
 	}
@@ -359,7 +391,8 @@ func (r *orgFailureAlertResource) save(ctx context.Context, orgID string, plan o
 	diags.Append(state.Set(ctx, &got)...)
 }
 
-// input builds the PUT body for m, emailing the owners when it names no recipients.
+// input builds the PUT body for m, emailing the owners when it names no recipients or leaves
+// them to be computed.
 func (m orgFailureAlertModel) input(ctx context.Context, version int, current *keeperhub.OrgFailureAlerts) (keeperhub.OrgFailureAlertsInput, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	remind, recovery := m.RemindDaily.ValueBool(), m.NotifyRecovery.ValueBool()
@@ -372,7 +405,7 @@ func (m orgFailureAlertModel) input(ctx context.Context, version int, current *k
 		RecipientUserIDs: owners(current),
 		Channels:         []keeperhub.FailureAlertChannel{},
 	}
-	if !m.RecipientUserIDs.IsNull() {
+	if !m.RecipientUserIDs.IsNull() && !m.RecipientUserIDs.IsUnknown() {
 		in.RecipientUserIDs = []string{}
 		diags.Append(m.RecipientUserIDs.ElementsAs(ctx, &in.RecipientUserIDs, false)...)
 	}
@@ -396,9 +429,8 @@ func owners(current *keeperhub.OrgFailureAlerts) []string {
 	return ids
 }
 
-// orgFailureAlertModelFrom converts the organization's settings into the resource model. The
-// recipients stay null when KeeperHub emails the owners and the configuration named nobody.
-func orgFailureAlertModelFrom(ctx context.Context, orgID string, fa *keeperhub.OrgFailureAlerts, recipientsNull bool) (orgFailureAlertModel, diag.Diagnostics) {
+// orgFailureAlertModelFrom converts the organization's settings into the resource model.
+func orgFailureAlertModelFrom(ctx context.Context, orgID string, fa *keeperhub.OrgFailureAlerts) (orgFailureAlertModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	timeLimit := 0
 	if fa.TimeLimitMinutes != nil {
@@ -411,19 +443,26 @@ func orgFailureAlertModelFrom(ctx context.Context, orgID string, fa *keeperhub.O
 		TimeLimitMinutes: types.Int64Value(int64(timeLimit)),
 		RemindDaily:      types.BoolValue(fa.RemindDaily),
 		NotifyRecovery:   types.BoolValue(fa.NotifyRecovery),
-		RecipientUserIDs: types.SetNull(types.StringType),
 		Channels:         types.SetNull(failureAlertChannelType),
 		Version:          types.Int64Value(int64(fa.Version)),
 	}
-	if !fa.RecipientsAreDefault || !recipientsNull {
-		var d diag.Diagnostics
-		m.RecipientUserIDs, d = types.SetValueFrom(ctx, types.StringType, fa.RecipientUserIDs)
-		diags.Append(d...)
-	}
+	var d diag.Diagnostics
+	m.RecipientUserIDs, d = types.SetValueFrom(ctx, types.StringType, fa.RecipientUserIDs)
+	diags.Append(d...)
 	if len(fa.Channels) > 0 {
 		var d diag.Diagnostics
 		m.Channels, d = failureAlertChannelSet(ctx, fa.Channels)
 		diags.Append(d...)
 	}
 	return m, diags
+}
+
+// privateStateSetter is the private state of a create, read or update response.
+type privateStateSetter interface {
+	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
+}
+
+// setRecipientsDefault records whether KeeperHub emails the owners, for the next plan to read.
+func setRecipientsDefault(ctx context.Context, private privateStateSetter, fa *keeperhub.OrgFailureAlerts) diag.Diagnostics {
+	return private.SetKey(ctx, recipientsDefaultKey, []byte(strconv.FormatBool(fa.RecipientsAreDefault)))
 }

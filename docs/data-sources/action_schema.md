@@ -14,7 +14,7 @@ Describes one workflow action type: what it does and which fields its step takes
 
 ```terraform
 data "keeperhub_action_schema" "read_contract" {
-  action_type = "web3.read-contract"
+  action_type = "web3/read-contract"
 }
 
 output "read_contract_required_fields" {
@@ -27,7 +27,7 @@ output "read_contract_required_fields" {
 
 ### Required
 
-- `action_type` (String) Action type to describe, such as web3.read-contract. Matched exactly.
+- `action_type` (String) Action type to describe, such as web3/read-contract. Matched exactly.
 
 ### Read-Only
 

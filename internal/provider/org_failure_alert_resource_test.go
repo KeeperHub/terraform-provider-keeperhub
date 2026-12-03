@@ -153,7 +153,7 @@ func TestOrgFailureAlertResource(t *testing.T) {
 					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("time_limit_minutes"), knownvalue.Int64Exact(360)),
 					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("remind_daily"), knownvalue.Bool(true)),
 					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("notify_recovery"), knownvalue.Bool(true)),
-					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact("user_owner")})),
 					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("channels"), knownvalue.Null()),
 				},
 				Check: func(*terraform.State) error { return srv.orgAlertsAreDefaults() },
@@ -170,7 +170,7 @@ func TestOrgFailureAlertResource(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(orgAlertAddr, plancheck.ResourceActionUpdate),
-						plancheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.Null()),
+						plancheck.ExpectUnknownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids")),
 					},
 				},
 				Check: func(*terraform.State) error {
@@ -200,27 +200,92 @@ func TestOrgFailureAlertResource(t *testing.T) {
 func TestOrgFailureAlertResourceOwnersByName(t *testing.T) {
 	t.Parallel()
 	srv := newOrgServer(t)
+	owners := `recipient_user_ids = ["user_owner"]`
+	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
 
-	// KeeperHub stores exactly the owners as "the owners"; the configured list stays in state.
+	// KeeperHub stores exactly the owners as its default, which naming them or leaving them out
+	// both match.
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
 		Steps: []resource.TestStep{
 			{
-				Config: orgAlertConfig(srv.URL, `recipient_user_ids = ["user_owner"]`),
+				Config: orgAlertConfig(srv.URL, owners),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{
 						knownvalue.StringExact("user_owner"),
 					})),
 				},
+				Check: func(*terraform.State) error {
+					if got := srv.orgAlerts().recipientUserIDs; got != nil {
+						return fmt.Errorf("recipients are %v, want the owners", got)
+					}
+					return nil
+				},
+			},
+			{Config: orgAlertConfig(srv.URL, owners), ConfigPlanChecks: emptyPlan},
+			{Config: orgAlertConfig(srv.URL, ""), ConfigPlanChecks: emptyPlan},
+			{
+				// A change elsewhere keeps the owners in the plan.
+				Config: orgAlertConfig(srv.URL, `threshold = 4`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(orgAlertAddr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{
+							knownvalue.StringExact("user_owner"),
+						})),
+					},
+				},
 			},
 			{
-				Config: orgAlertConfig(srv.URL, `recipient_user_ids = ["user_owner"]`),
+				// The default follows a new owner without a change.
+				PreConfig: func() { srv.mutate(func(a *fakeAPI) { a.members["user_admin"] = "owner" }) },
+				Config:    orgAlertConfig(srv.URL, `threshold = 4`),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{
+						knownvalue.StringExact("user_admin"), knownvalue.StringExact("user_owner"),
+					})),
 				},
 			},
 		},
 	})
+}
+
+func TestOrgFailureAlertResourceImportOwners(t *testing.T) {
+	t.Parallel()
+	for name, attrs := range map[string]string{
+		"named":   `recipient_user_ids = ["user_owner"]`,
+		"omitted": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newOrgServer(t)
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+				Steps: []resource.TestStep{
+					{
+						Config:             orgAlertConfig(srv.URL, attrs),
+						ResourceName:       orgAlertAddr,
+						ImportState:        true,
+						ImportStateId:      "organization",
+						ImportStatePersist: true,
+					},
+					{
+						Config:           orgAlertConfig(srv.URL, attrs),
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+						Check: func(*terraform.State) error {
+							if puts := srv.orgPuts(); len(puts) != 0 {
+								return fmt.Errorf("settings were saved %d times after the import, want none", len(puts))
+							}
+							return nil
+						},
+					},
+				},
+			})
+		})
+	}
 }
 
 func TestOrgFailureAlertResourceCreateOverExisting(t *testing.T) {
@@ -236,7 +301,7 @@ func TestOrgFailureAlertResourceCreateOverExisting(t *testing.T) {
 			Config: orgAlertConfig(srv.URL, `threshold = 4`),
 			ConfigStateChecks: []statecheck.StateCheck{
 				statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("threshold"), knownvalue.Int64Exact(4)),
-				statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.Null()),
+				statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact("user_owner")})),
 				statecheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("version"), knownvalue.Int64Exact(5)),
 			},
 			Check: func(*terraform.State) error {

@@ -139,7 +139,7 @@ func TestIntegrationDataSource(t *testing.T) {
 			args: `type = "slack"` + "\n" + `name = "Team Slack"`,
 			checks: []statecheck.StateCheck{
 				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("id"), knownvalue.StringExact("int_slack")),
-				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("is_managed"), knownvalue.Bool(false)),
+				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("is_managed"), knownvalue.Bool(true)),
 				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("address"), knownvalue.Null()),
 				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("updated_at"), knownvalue.StringExact("2026-01-02T00:00:00Z")),
 			},
@@ -148,7 +148,7 @@ func TestIntegrationDataSource(t *testing.T) {
 			args: `type = "web3"` + "\n" + `name = "Alerts"`,
 			checks: []statecheck.StateCheck{
 				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("id"), knownvalue.StringExact("int_wallet")),
-				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("is_managed"), knownvalue.Bool(true)),
+				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("is_managed"), knownvalue.Bool(false)),
 				statecheck.ExpectKnownValue("data.keeperhub_integration.test", tfjsonpath.New("address"),
 					knownvalue.StringExact("0x00000000000000000000000000000000000000A1")),
 			},
@@ -191,7 +191,7 @@ func TestActionSchemaDataSource(t *testing.T) {
 			{
 				Config: withProvider(srv.URL, `
 data "keeperhub_action_schema" "test" {
-  action_type = "web3.read-contract"
+  action_type = "web3/read-contract"
 }
 `),
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -208,10 +208,10 @@ data "keeperhub_action_schema" "test" {
 			{
 				Config: withProvider(srv.URL, `
 data "keeperhub_action_schema" "test" {
-  action_type = "web3.nope"
+  action_type = "web3/nope"
 }
 `),
-				ExpectError: regexp.MustCompile(`(?s)Unable to read KeeperHub action schema.*no action type named\s+web3.nope.*HTTP 404`),
+				ExpectError: regexp.MustCompile(`(?s)Unable to read KeeperHub action schema.*no action type named\s+web3/nope.*HTTP 404`),
 			},
 		},
 	})

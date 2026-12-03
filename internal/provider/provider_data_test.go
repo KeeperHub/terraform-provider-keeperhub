@@ -56,7 +56,7 @@ func TestAddAPIError(t *testing.T) {
 		},
 		"forbidden": {
 			err:  apiErr(403, "forbidden", "forbidden", "", ""),
-			want: []string{"not allowed", "HTTP 403"},
+			want: []string{"API key is not allowed", "access proxy in front of the host", "Cloudflare Access", "HTTP 403"},
 		},
 		"not found": {
 			err:  apiErr(404, "not_found", "not_found", "", "req_404"),

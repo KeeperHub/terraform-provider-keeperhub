@@ -233,6 +233,56 @@ func TestResolveSettingsMissingAPIKey(t *testing.T) {
 	}
 }
 
+func TestResolveSettingsTrimsAPIKeyAndHost(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		apiKey, host string
+		env          map[string]string
+	}{
+		"config":                         {apiKey: "key\n", host: " keeperhub.example.com\n"},
+		"provider env":                   {env: map[string]string{envAPIKey: "key\r\n", envHost: "keeperhub.example.com\n"}},
+		"cli env":                        {env: map[string]string{envCLIAPIKey: "\tkey\n", envCLIHost: "keeperhub.example.com "}},
+		"blank config falls back to env": {apiKey: " \n", host: "\n", env: map[string]string{envAPIKey: "key", envHost: "keeperhub.example.com"}},
+		"blank provider env falls back to cli env": {env: map[string]string{
+			envAPIKey: "\n", envCLIAPIKey: "key", envHost: " ", envCLIHost: "keeperhub.example.com",
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg, diags := resolveSettings(modelWith(tc.apiKey, tc.host, nil), mapEnv(tc.env))
+			if diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			if cfg.APIKey != "key" || cfg.Host != "keeperhub.example.com" {
+				t.Fatalf("got api key %q host %q, want them trimmed", cfg.APIKey, cfg.Host)
+			}
+		})
+	}
+}
+
+func TestResolveSettingsBlankAPIKeyIsMissing(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		apiKey string
+		env    map[string]string
+	}{
+		"config": {apiKey: " \n\t"},
+		"env":    {env: map[string]string{envAPIKey: "\n", envCLIAPIKey: "  "}},
+		"both":   {apiKey: "\r\n", env: map[string]string{envAPIKey: " "}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, diags := resolveSettings(modelWith(tc.apiKey, "", nil), mapEnv(tc.env))
+			if !diags.HasError() || diags.Errors()[0].Summary() != "Missing KeeperHub API key" ||
+				!attachedTo(diags.Errors()[0], path.Root("api_key")) {
+				t.Fatalf("diagnostics = %v, want a missing API key error on api_key", diags)
+			}
+		})
+	}
+}
+
 func TestResolveSettingsRejectsHeadersDifferingOnlyInCase(t *testing.T) {
 	t.Parallel()
 	for range 20 {
@@ -380,6 +430,27 @@ func TestConfigureEnvFallback(t *testing.T) {
 	pd := configured(t, nullConfig(), env)
 	if got := requestHeaders(t, srv, pd).Get("Authorization"); got != "Bearer env-key" {
 		t.Fatalf("Authorization = %q, want the env key", got)
+	}
+}
+
+func TestConfigureSendsTrimmedAPIKey(t *testing.T) {
+	t.Parallel()
+	for _, fromEnv := range []bool{false, true} {
+		t.Run(fmt.Sprintf("from env %t", fromEnv), func(t *testing.T) {
+			t.Parallel()
+			srv := newFakeServer(t)
+			values := nullConfig()
+			env := map[string]string{envHost: srv.URL + "\n"}
+			if fromEnv {
+				env[envAPIKey] = "file-key\n"
+			} else {
+				values.APIKey = str("file-key\n")
+			}
+			pd := configured(t, values, mapEnv(env))
+			if got := requestHeaders(t, srv, pd).Get("Authorization"); got != "Bearer file-key" {
+				t.Fatalf("Authorization = %q, want the key without its newline", got)
+			}
+		})
 	}
 }
 

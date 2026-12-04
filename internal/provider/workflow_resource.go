@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -74,7 +75,7 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					"then keeps the value the workflow has, and a new workflow starts disabled.",
 				Optional:      true,
 				Computed:      true,
-				PlanModifiers: []planmodifier.Bool{enabledWhenUnset{}},
+				PlanModifiers: []planmodifier.Bool{keepWhenUnset{}},
 			},
 			"project_id": schema.StringAttribute{
 				Description: descWorkflowProjectID + " Leave it unset for no project.",
@@ -95,6 +96,43 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					"through the `keeperhub_workflow` data source. Credentials never belong here.",
 				Required:   true,
 				CustomType: definitionType{},
+			},
+			"is_listed": schema.BoolAttribute{
+				Description: descWorkflowIsListed + " Listing needs `listed_slug` and `input_schema`, and an API " +
+					"key cannot list a workflow with a step that sends from the organization's wallet. Leave it " +
+					"unset to let the app control it: Terraform then keeps the value the workflow has, and a new " +
+					"workflow starts unlisted.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Bool{keepWhenUnset{}},
+			},
+			"listed_slug": schema.StringAttribute{
+				Description: descWorkflowListedSlug + " KeeperHub checks it when it is saved, and refuses a " +
+					"reserved word or a slug another workflow uses. To move a listed workflow to another slug, set " +
+					"`is_listed = false` with the new slug and apply, then list it again. Leave it unset to keep " +
+					"the workflow's slug.",
+				Optional:      true,
+				Computed:      true,
+				Validators:    []validator.String{listedSlugValidator{}},
+				PlanModifiers: []planmodifier.String{keepWhenUnset{}},
+			},
+			"price_usdc_per_call": schema.StringAttribute{
+				Description: descWorkflowPrice + " A string keeps every digit, and `\"0.05\"` and `\"0.050\"` are " +
+					"the same price. Leave it unset to keep the workflow's price.",
+				Optional:      true,
+				Computed:      true,
+				CustomType:    decimalType{},
+				PlanModifiers: []planmodifier.String{keepWhenUnset{}},
+			},
+			"input_schema": schema.StringAttribute{
+				Description: descWorkflowInputSchema + " Use `jsonencode({ type = \"object\" })` for a workflow " +
+					"that takes no input. Key order and whitespace never cause a difference. Leave it unset to " +
+					"keep the workflow's schema.",
+				Optional:      true,
+				Computed:      true,
+				CustomType:    jsontypes.NormalizedType{},
+				Validators:    []validator.String{jsonObjectValidator{}},
+				PlanModifiers: []planmodifier.String{keepWhenUnset{}},
 			},
 			"purge_history_on_destroy": schema.BoolAttribute{
 				Description: "Whether destroying the workflow also deletes its run history. " +
@@ -137,8 +175,9 @@ func (r *workflowResource) Configure(_ context.Context, req resource.ConfigureRe
 	r.data = providerDataFrom(req.ProviderData, &resp.Diagnostics)
 }
 
-// ModifyPlan keeps a definition that means the same as the stored one, leaves server-owned
-// attributes alone when nothing the server holds changes, and asks the server about the definition.
+// ModifyPlan keeps a definition, price or input schema that means the same as the stored one,
+// leaves server-owned attributes alone when nothing the server holds changes, checks the listing
+// and asks the server about the definition.
 func (r *workflowResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
@@ -152,19 +191,20 @@ func (r *workflowResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 
 	// Issues only block plans that send the definition; the rest are reported as warnings.
 	writes := true
-	if !req.State.Raw.IsNull() {
+	if req.State.Raw.IsNull() {
+		checkListingPlan(&plan.workflowModel, nil, &resp.Diagnostics)
+	} else {
 		var state workflowResourceModel
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
-		if sameDefinition(plan.Definition, state.Definition) {
-			plan.Definition = state.Definition
-		}
+		plan.keepEquivalentText(&state.workflowModel)
+		writes = !plan.samePutState(&state.workflowModel)
 		if plan.sameDesiredState(&state.workflowModel) {
 			plan.copyServerFields(&state.workflowModel)
-			writes = false
 		}
+		checkListingPlan(&plan.workflowModel, &state.workflowModel, &resp.Diagnostics)
 		resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 	}
 
@@ -247,8 +287,9 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		addNotConfiguredError(&resp.Diagnostics)
 		return
 	}
-	var plan workflowResourceModel
+	var plan, config workflowResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() || !r.data.requireWorkflowKeys(ctx, &resp.Diagnostics) {
 		return
 	}
@@ -281,11 +322,47 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 	tflog.Debug(ctx, "Created KeeperHub workflow", map[string]any{"workflow_id": result.Meta.ID})
 	addPutWarnings(&resp.Diagnostics, result.Warnings)
 
-	plan.setFromServer(&result.Workflow, &resp.Diagnostics)
+	// PUT by key ignores the listing, so a configured one is sent with a PATCH after it.
+	created := plan
+	created.setFromServer(&result.Workflow, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	patches := listingPatches(&config.workflowModel, &plan.workflowModel, &created.workflowModel)
+	if len(patches) > 0 {
+		// Recorded first, so a refused listing leaves the created workflow in state.
+		resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
+		listed, ok := r.patchListing(ctx, result.Meta.ID, result.Meta.ETag, patches, "Unable to list the KeeperHub workflow", &resp.Diagnostics)
+		if listed != nil {
+			created.setFromServer(listed, &resp.Diagnostics)
+		}
+		if !ok || resp.Diagnostics.HasError() {
+			if listed != nil {
+				resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
+			}
+			return
+		}
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &created)...)
+}
+
+// patchListing sends patches in order, each with the ETag the one before returned. It returns
+// the workflow after the last PATCH that went through, or nil, and whether all of them did.
+func (r *workflowResource) patchListing(ctx context.Context, id, etag string, patches []keeperhub.WorkflowPatch, summary string, diags *diag.Diagnostics) (*keeperhub.Workflow, bool) {
+	var last *keeperhub.Workflow
+	for _, patch := range patches {
+		updated, err := r.data.Client.UpdateWorkflow(ctx, id, patch, keeperhub.WithIfMatch(etag))
+		if keeperhub.IsPreconditionFailed(err) {
+			addWorkflowConflictError(diags, summary)
+			return last, false
+		}
+		if err != nil {
+			addListingWriteError(diags, summary, err, !patch.ListedSlug.IsZero())
+			return last, false
+		}
+		last, etag = updated, updated.Meta.ETag
+	}
+	return last, true
 }
 
 func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -327,9 +404,10 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		addNotConfiguredError(&resp.Diagnostics)
 		return
 	}
-	var plan, state workflowResourceModel
+	var plan, state, config workflowResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -341,26 +419,63 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 	if !r.data.requireWorkflowKeys(ctx, &resp.Diagnostics) {
 		return
 	}
-	in, err := plan.input()
-	if err != nil {
-		resp.Diagnostics.AddAttributeError(path.Root("definition"), "Invalid workflow definition", err.Error())
-		return
-	}
 
 	ctx, cancel := context.WithTimeout(ctx, r.data.WriteTimeout)
 	defer cancel()
 
 	const summary = "Unable to update the KeeperHub workflow"
+	id, etag := state.ID.ValueString(), state.ETag.ValueString()
+	// next becomes the new state as each write lands; current is what the server holds.
+	next, current := plan, &state.workflowModel
+	if !plan.samePutState(&state.workflowModel) {
+		written, ok := r.putDefinition(ctx, &plan, &state, summary, resp)
+		if !ok {
+			return
+		}
+		next.setFromServer(written, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		// Recorded now, so a refused listing below leaves the saved definition in state.
+		resp.Diagnostics.Append(resp.State.Set(ctx, &next)...)
+		after := next
+		current, etag = &after.workflowModel, written.Meta.ETag
+	}
+
+	if patches := listingPatches(&config.workflowModel, &plan.workflowModel, current); len(patches) > 0 {
+		listed, ok := r.patchListing(ctx, id, etag, patches, summary, &resp.Diagnostics)
+		if listed != nil {
+			next.setFromServer(listed, &resp.Diagnostics)
+		}
+		if !ok || resp.Diagnostics.HasError() {
+			if listed != nil {
+				resp.Diagnostics.Append(resp.State.Set(ctx, &next)...)
+			}
+			return
+		}
+	}
+	tflog.Debug(ctx, "Updated KeeperHub workflow", map[string]any{"workflow_id": id})
+	resp.Diagnostics.Append(resp.State.Set(ctx, &next)...)
+}
+
+// putDefinition renames the workflow when the key changed, then replaces it by key with
+// everything PUT sends, and returns the workflow the server then holds.
+func (r *workflowResource) putDefinition(ctx context.Context, plan, state *workflowResourceModel, summary string, resp *resource.UpdateResponse) (*keeperhub.Workflow, bool) {
+	in, err := plan.input()
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("definition"), "Invalid workflow definition", err.Error())
+		return nil, false
+	}
 	id, key, etag := state.ID.ValueString(), plan.Key.ValueString(), state.ETag.ValueString()
 	if !plan.Key.Equal(state.Key) {
 		renamed, err := r.data.Client.UpdateWorkflow(ctx, id, keeperhub.WorkflowPatch{Key: keeperhub.Set(key)}, keeperhub.WithIfMatch(etag))
 		if keeperhub.IsPreconditionFailed(err) {
 			addWorkflowConflictError(&resp.Diagnostics, summary)
-			return
+			return nil, false
 		}
 		if err != nil {
 			addWorkflowWriteError(&resp.Diagnostics, summary, err)
-			return
+			return nil, false
 		}
 		etag = renamed.Meta.ETag
 		// Record the rename so state stays true if the PUT below fails.
@@ -369,30 +484,22 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 	}
 
 	result, err := r.data.Client.PutWorkflowByKey(ctx, key, in, keeperhub.WithIfMatch(etag))
-	var current *keeperhub.Workflow
 	switch {
 	case keeperhub.IsPreconditionFailed(err):
 		// A retried PUT whose first attempt went through also fails its If-Match.
 		latest, getErr := r.data.Client.GetWorkflow(ctx, id)
 		if getErr != nil || !workflowMatches(latest, key, in) {
 			addWorkflowConflictError(&resp.Diagnostics, summary)
-			return
+			return nil, false
 		}
-		current = latest
+		return latest, true
 	case err != nil:
 		addWorkflowWriteError(&resp.Diagnostics, summary, err)
-		return
+		return nil, false
 	default:
 		addPutWarnings(&resp.Diagnostics, result.Warnings)
-		current = &result.Workflow
+		return &result.Workflow, true
 	}
-	tflog.Debug(ctx, "Updated KeeperHub workflow", map[string]any{"workflow_id": id})
-
-	plan.setFromServer(current, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
 func (r *workflowResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -488,21 +595,24 @@ func (r *workflowResource) ImportState(ctx context.Context, req resource.ImportS
 // with a default trigger and action, which holds for the editor but not for PUT by key.
 const warningDefaultNodes = "DEFAULT_NODES"
 
-// enabledWhenUnset plans the state's enabled when the configuration leaves it unset, so the
-// app owns it, and false for a new workflow.
-type enabledWhenUnset struct{}
+// keepWhenUnset plans the state's value when the configuration leaves the attribute unset, so
+// the app owns it: false or null for a new workflow.
+type keepWhenUnset struct{}
 
-var _ planmodifier.Bool = enabledWhenUnset{}
+var (
+	_ planmodifier.Bool   = keepWhenUnset{}
+	_ planmodifier.String = keepWhenUnset{}
+)
 
-func (enabledWhenUnset) Description(_ context.Context) string {
-	return "When unset, keeps the workflow's current value, and false on create."
+func (keepWhenUnset) Description(_ context.Context) string {
+	return "When unset, keeps the workflow's current value, and false or null on create."
 }
 
-func (m enabledWhenUnset) MarkdownDescription(ctx context.Context) string {
+func (m keepWhenUnset) MarkdownDescription(ctx context.Context) string {
 	return m.Description(ctx)
 }
 
-func (enabledWhenUnset) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+func (keepWhenUnset) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
 	if !req.ConfigValue.IsNull() {
 		return
 	}
@@ -511,6 +621,12 @@ func (enabledWhenUnset) PlanModifyBool(_ context.Context, req planmodifier.BoolR
 		return
 	}
 	resp.PlanValue = req.StateValue
+}
+
+func (keepWhenUnset) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.ConfigValue.IsNull() {
+		resp.PlanValue = req.StateValue
+	}
 }
 
 // isForbidden reports whether err is a 403, from an API key without write access or an access proxy.

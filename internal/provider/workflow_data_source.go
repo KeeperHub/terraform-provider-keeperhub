@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -67,6 +68,21 @@ func (d *workflowDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 			"created_at":      computed(descWorkflowCreatedAt),
 			"updated_at":      computed(descWorkflowUpdatedAt),
 			"disabled_reason": computed(descWorkflowDisabledReason),
+			"is_listed": schema.BoolAttribute{
+				Description: descWorkflowIsListed,
+				Computed:    true,
+			},
+			"listed_slug": computed(descWorkflowListedSlug),
+			"price_usdc_per_call": schema.StringAttribute{
+				Description: descWorkflowPrice,
+				Computed:    true,
+				CustomType:  decimalType{},
+			},
+			"input_schema": schema.StringAttribute{
+				Description: descWorkflowInputSchema,
+				Computed:    true,
+				CustomType:  jsontypes.NormalizedType{},
+			},
 		},
 	}
 }

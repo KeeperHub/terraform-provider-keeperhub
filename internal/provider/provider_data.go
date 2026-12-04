@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/keeperhub/keeperhub-go"
 )
 
@@ -46,6 +47,17 @@ func addNotConfiguredError(diags *diag.Diagnostics) {
 	)
 }
 
+// removeDeleted drops a resource from state on a read that found its object deleted outside
+// Terraform, and warns, so the next plan's create is not a surprise. removed is the subject and
+// verb of what left state, such as "it was".
+func removeDeleted(ctx context.Context, resp *resource.ReadResponse, kind, id, removed string) {
+	resp.Diagnostics.AddWarning(
+		"KeeperHub "+kind+" no longer exists",
+		fmt.Sprintf("The %s %s no longer exists, so %s removed from state.", kind, id, removed),
+	)
+	resp.State.RemoveResource(ctx)
+}
+
 // addAPIError appends a diagnostic for err, the result of the operation named by summary,
 // such as "Unable to list KeeperHub chains". notFound explains a 404 in the caller's terms.
 func addAPIError(diags *diag.Diagnostics, summary string, err error, notFound string) {
@@ -82,7 +94,8 @@ func describeAPIError(e *keeperhub.APIError, notFound string) string {
 	case http.StatusServiceUnavailable:
 		lead = "KeeperHub is busy. Try again shortly."
 	case http.StatusConflict, http.StatusPreconditionFailed:
-		lead = "The object changed on KeeperHub since Terraform last read it. Refresh and try again."
+		lead = "The object changed on KeeperHub, outside Terraform, after Terraform last read it, so " +
+			"KeeperHub refused this change. Refresh and plan again."
 	default:
 		lead = "KeeperHub returned an error."
 	}

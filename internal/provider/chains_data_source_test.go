@@ -7,21 +7,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-func chainsConfig(host string) string {
+// withProvider prefixes body with a provider block pointing at host.
+func withProvider(host, body string) string {
 	return fmt.Sprintf(`
 provider "keeperhub" {
   host    = %q
   api_key = "test-key"
 }
+`, host) + body
+}
 
+func chainsConfig(host string) string {
+	return withProvider(host, `
 data "keeperhub_chains" "all" {}
-`, host)
+`)
 }
 
 // The Terraform tests below call t.Parallel and resource.UnitTest: resource.ParallelTest
@@ -141,4 +147,10 @@ data "keeperhub_chains" "all" {}
 			},
 		},
 	})
+}
+
+// accName is a name for an object an acceptance test creates, unique to this run so a
+// leftover from a cancelled run never collides with it.
+func accName() string {
+	return "tfacc-" + acctest.RandString(10)
 }

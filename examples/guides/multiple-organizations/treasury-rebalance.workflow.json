@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "exportedAt": "2026-01-15T09:00:00.000Z",
+  "workflow": {
+    "name": "Treasury rebalance",
+    "description": "Checks the treasury wallet every hour."
+  },
+  "nodes": [
+    {
+      "id": "trigger-1",
+      "type": "trigger",
+      "position": { "x": 100, "y": 100 },
+      "data": {
+        "type": "trigger",
+        "label": "Every hour",
+        "config": {
+          "triggerType": "Schedule",
+          "scheduleCron": "0 * * * *",
+          "scheduleTimezone": "UTC"
+        }
+      }
+    },
+    {
+      "id": "balance-1",
+      "type": "action",
+      "position": { "x": 100, "y": 250 },
+      "data": {
+        "type": "action",
+        "label": "Check balance",
+        "config": {
+          "actionType": "web3/check-balance",
+          "network": "1",
+          "address": "0x000000000000000000000000000000000000dEaD"
+        }
+      }
+    }
+  ],
+  "edges": [
+    { "id": "edge-1", "source": "trigger-1", "target": "balance-1" }
+  ],
+  "integrationBindings": []
+}

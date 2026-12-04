@@ -1,0 +1,15 @@
+# Build output
+dist/
+terraform-provider-keeperhub
+
+# Terraform working files from local testing
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+crash.log
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

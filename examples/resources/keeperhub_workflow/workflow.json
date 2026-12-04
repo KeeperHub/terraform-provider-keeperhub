@@ -1,0 +1,63 @@
+{
+  "nodes": [
+    {
+      "id": "trigger-1",
+      "type": "trigger",
+      "position": { "x": 100, "y": 100 },
+      "data": {
+        "type": "trigger",
+        "label": "Every hour",
+        "config": {
+          "triggerType": "Schedule",
+          "scheduleCron": "0 * * * *",
+          "scheduleTimezone": "UTC"
+        }
+      }
+    },
+    {
+      "id": "balance-1",
+      "type": "action",
+      "position": { "x": 100, "y": 250 },
+      "data": {
+        "type": "action",
+        "label": "Check balance",
+        "config": {
+          "actionType": "web3/check-balance",
+          "network": "1",
+          "address": "0x000000000000000000000000000000000000dEaD"
+        }
+      }
+    },
+    {
+      "id": "condition-1",
+      "type": "action",
+      "position": { "x": 100, "y": 400 },
+      "data": {
+        "type": "action",
+        "label": "Balance is low",
+        "config": {
+          "actionType": "Condition",
+          "condition": "{{@balance-1:Check balance.balance}} < 1",
+          "conditionConfig": {
+            "group": {
+              "id": "group-1",
+              "logic": "AND",
+              "rules": [
+                {
+                  "id": "rule-1",
+                  "leftOperand": "{{@balance-1:Check balance.balance}}",
+                  "operator": "<",
+                  "rightOperand": "1"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "edges": [
+    { "id": "edge-1", "source": "trigger-1", "target": "balance-1" },
+    { "id": "edge-2", "source": "balance-1", "target": "condition-1" }
+  ]
+}

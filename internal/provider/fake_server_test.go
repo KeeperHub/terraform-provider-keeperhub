@@ -57,6 +57,8 @@ type fakeServer struct {
 
 	chains []keeperhub.Chain
 
+	workflows fakeWorkflows
+
 	// chainsHandler, when set, replaces the default /api/chains handler.
 	chainsHandler http.HandlerFunc
 
@@ -92,7 +94,7 @@ func (f *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(chains)
 	default:
-		if f.serveAPI(w, r) {
+		if f.serveAPI(w, r) || f.workflows.serve(w, r) {
 			return
 		}
 		respond(http.StatusNotFound, `{"error":"not_found"}`)(w, r)

@@ -11,6 +11,8 @@ Resources:
 - `keeperhub_workflow`: a workflow, identified by its key.
 - `keeperhub_project` and `keeperhub_tag`: the projects and tags that group workflows.
 - `keeperhub_workflow_failure_alert`: a workflow's failure alert settings.
+- `keeperhub_integration`: a connection to an external service, with its credentials as
+  write-only arguments that never reach the state (Terraform 1.11 or later).
 
 Data sources: `keeperhub_chains`, `keeperhub_action_schema`, `keeperhub_integration`,
 `keeperhub_project`, `keeperhub_tag` and `keeperhub_workflow`.
@@ -102,7 +104,7 @@ export KEEPERHUB_CF_ACCESS_CLIENT_SECRET=...
 make testacc
 ```
 
-Projects and tags the acceptance tests create are named with a `tfacc-` prefix and destroyed at the
+Projects, tags and integrations the acceptance tests create are named with a `tfacc-` prefix and destroyed at the
 end. The failure alert test needs an existing workflow on that server, named by
 `KEEPERHUB_ACC_WORKFLOW_ID`, and an API key with owner or admin rights; it changes that
 workflow's failure alert settings and resets them to follow the organization when it finishes.

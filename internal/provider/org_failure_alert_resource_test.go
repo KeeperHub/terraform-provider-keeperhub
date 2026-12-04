@@ -646,13 +646,11 @@ func TestOrgFailureAlertResourceDefaultWithUnreachableOwner(t *testing.T) {
 				},
 			},
 			{
-				// Leaving them out with another change sends the default, not the planned list.
+				// Leaving them out after naming them plans a return to the default and sends it.
 				Config: orgAlertConfig(srv.URL, `threshold = 4`),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectKnownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids"), knownvalue.SetExact([]knownvalue.Check{
-							knownvalue.StringExact("user_owner"),
-						})),
+						plancheck.ExpectUnknownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids")),
 					},
 				},
 				Check: storesDefault,
@@ -669,6 +667,68 @@ func TestOrgFailureAlertResourceDefaultWithUnreachableOwner(t *testing.T) {
 						knownvalue.StringExact("user_owner"), knownvalue.StringExact("user_owner_2"),
 					})),
 				},
+			},
+		},
+	})
+}
+
+func TestOrgFailureAlertResourceNamedRecipientsRemoved(t *testing.T) {
+	t.Parallel()
+	srv := newOrgServerWithUnreachableOwner(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []resource.TestStep{
+			{
+				// KeeperHub keeps this as a chosen list but reports it as the default.
+				Config: orgAlertConfig(srv.URL, `recipient_user_ids = ["user_owner"]`),
+			},
+			{
+				// Removing only the attribute still plans an update that restores the default.
+				Config: orgAlertConfig(srv.URL, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(orgAlertAddr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectUnknownValue(orgAlertAddr, tfjsonpath.New("recipient_user_ids")),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: func(*terraform.State) error {
+					if got := srv.orgAlerts().recipientUserIDs; got != nil {
+						return fmt.Errorf("recipients are %v, want KeeperHub's default", got)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+func TestOrgFailureAlertResourceNamedAdminRemoved(t *testing.T) {
+	t.Parallel()
+	srv := newOrgServer(t)
+	srv.mutate(func(a *fakeAPI) { a.unreachable = map[string]bool{"user_owner": true} })
+
+	resource.UnitTest(t, resource.TestCase{
+		// Destroy cannot restore the owners as recipients, so it keeps the admin and resets the rest.
+		CheckDestroy: func(*terraform.State) error {
+			got := srv.orgAlerts()
+			if !slices.Equal(got.recipientUserIDs, []string{"user_admin"}) || got.threshold != orgAlertDefaultThreshold {
+				return fmt.Errorf("after destroy recipients are %v and threshold %d, want [user_admin] and %d",
+					got.recipientUserIDs, got.threshold, orgAlertDefaultThreshold)
+			}
+			return nil
+		},
+		ProtoV6ProviderFactories: factories(testProvider(emptyEnv)),
+		Steps: []resource.TestStep{
+			{
+				// No owner can receive email, so the default is the admin; KeeperHub keeps the chosen list.
+				Config: orgAlertConfig(srv.URL, `recipient_user_ids = ["user_admin"]`),
+			},
+			{
+				// The default needs all the owners, which KeeperHub refuses while none can receive email.
+				Config:      orgAlertConfig(srv.URL, ""),
+				ExpectError: regexp.MustCompile(`Name the\s+recipients instead`),
 			},
 		},
 	})

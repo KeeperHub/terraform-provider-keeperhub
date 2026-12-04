@@ -4,7 +4,7 @@ page_title: "keeperhub_org_failure_alert Resource - keeperhub"
 subcategory: ""
 description: |-
   Manages the failure alert settings of the organization of the API key: when KeeperHub tells people that a workflow which runs on its own keeps failing, and whom it tells. Every workflow follows these settings unless keeperhub_workflow_failure_alert overrides them. Changing them needs owner or admin rights in the organization.
-  The organization has one set of settings, so declare this resource once. Every setting left out takes KeeperHub's default, and creating the resource replaces whatever settings the organization already has. Destroying it restores the defaults: 3 failed runs in a row, a 6 hour time limit, a daily reminder, a notice on recovery, email to the owners and no chat or PagerDuty channels. Failure alerts cannot be turned off.
+  The organization has one set of settings, so declare this resource once. Every setting left out takes KeeperHub's default, and creating the resource replaces whatever settings the organization already has. Destroying it restores the defaults: 3 failed runs in a row, a 6 hour time limit, a daily reminder, a notice on recovery, email to the owners and no chat or PagerDuty channels. While no owner can receive email, KeeperHub refuses to email only the owners, so destroying keeps the current recipients. Failure alerts cannot be turned off.
   The provider asks KeeperHub which organization the API key acts in, which needs a KeeperHub version that reports it.
   Every change sends the version Terraform last read, so a change made in the app after that read is never overwritten: the apply fails, and a refresh and new plan pick it up.
 ---
@@ -13,7 +13,7 @@ description: |-
 
 Manages the failure alert settings of the organization of the API key: when KeeperHub tells people that a workflow which runs on its own keeps failing, and whom it tells. Every workflow follows these settings unless keeperhub_workflow_failure_alert overrides them. Changing them needs owner or admin rights in the organization.
 
-The organization has one set of settings, so declare this resource once. Every setting left out takes KeeperHub's default, and creating the resource replaces whatever settings the organization already has. Destroying it restores the defaults: 3 failed runs in a row, a 6 hour time limit, a daily reminder, a notice on recovery, email to the owners and no chat or PagerDuty channels. Failure alerts cannot be turned off.
+The organization has one set of settings, so declare this resource once. Every setting left out takes KeeperHub's default, and creating the resource replaces whatever settings the organization already has. Destroying it restores the defaults: 3 failed runs in a row, a 6 hour time limit, a daily reminder, a notice on recovery, email to the owners and no chat or PagerDuty channels. While no owner can receive email, KeeperHub refuses to email only the owners, so destroying keeps the current recipients. Failure alerts cannot be turned off.
 
 The provider asks KeeperHub which organization the API key acts in, which needs a KeeperHub version that reports it.
 

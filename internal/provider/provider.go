@@ -176,6 +176,7 @@ func (p *keeperhubProvider) Resources(_ context.Context) []func() resource.Resou
 		NewWorkflowFailureAlertResource,
 		NewIntegrationResource,
 		NewOrgFailureAlertResource,
+		NewWorkflowResource,
 	}
 }
 
@@ -186,6 +187,7 @@ func (p *keeperhubProvider) DataSources(_ context.Context) []func() datasource.D
 		NewTagDataSource,
 		NewActionSchemaDataSource,
 		NewIntegrationDataSource,
+		NewWorkflowDataSource,
 	}
 }
 

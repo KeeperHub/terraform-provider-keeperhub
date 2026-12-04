@@ -1,0 +1,44 @@
+---
+page_title: "KeeperHub Provider"
+description: |-
+  {{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# KeeperHub Provider
+
+The KeeperHub provider manages [KeeperHub](https://keeperhub.com) workflows and reads platform
+data through the KeeperHub REST API.
+
+## Authentication
+
+The provider authenticates with a KeeperHub API key, sent as a Bearer token. API keys are scoped
+to one organization, so the provider acts on the organization the key belongs to.
+
+Set the key with `api_key` in the provider block, or with the `KEEPERHUB_API_KEY` environment
+variable. Keep the key out of version control: prefer the environment variable or a sensitive
+input variable. The `kh` CLI's `KH_API_KEY` is read when `KEEPERHUB_API_KEY` is not set.
+
+The provider talks to `app.keeperhub.com` unless `host`, `KEEPERHUB_HOST` or the CLI's `KH_HOST`
+names another server. A host must use https; http is only accepted for a loopback address
+(`localhost`, `127.0.0.0/8` or `::1`), such as a local development server.
+
+When a server sits behind an access proxy, pass the credentials the proxy expects in `headers`.
+For Cloudflare Access, the provider also reads credentials from these environment variables:
+
+- `KEEPERHUB_CF_ACCESS_CLIENT_ID` and `KEEPERHUB_CF_ACCESS_CLIENT_SECRET` are sent as the
+  `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. Both must be set.
+- `KEEPERHUB_CF_AUTHORIZATION` is sent as the `CF_Authorization` cookie.
+
+A header set in `headers` wins over one from the environment with the same name. Surrounding
+whitespace is removed from the API key, the host and every header value, so a value read with
+`file()` works as it is. A header in `headers` that is left empty is an error, and an empty
+environment variable counts as unset.
+
+The provider makes no request while it is configured; the first request happens when a data
+source or resource is read.
+
+## Example Usage
+
+{{ tffile "examples/provider/provider.tf" }}
+
+{{ .SchemaMarkdown | trimspace }}

@@ -10,7 +10,7 @@ require (
 	github.com/hashicorp/terraform-plugin-go v0.31.0
 	github.com/hashicorp/terraform-plugin-log v0.11.0
 	github.com/hashicorp/terraform-plugin-testing v1.16.0
-	github.com/keeperhub/keeperhub-go v0.2.1-0.20261203192624-20e72c2fe369
+	github.com/keeperhub/keeperhub-go v0.3.0
 	golang.org/x/net v0.62.0
 )
 

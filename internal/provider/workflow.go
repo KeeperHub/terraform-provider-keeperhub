@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -31,6 +32,14 @@ const (
 	descWorkflowCreatedAt      = "When the workflow was created, in RFC 3339 format."
 	descWorkflowUpdatedAt      = "When the workflow was last changed, in RFC 3339 format."
 	descWorkflowDisabledReason = "Why the server turned the workflow off, such as `failure_alert`, or null."
+	descWorkflowIsListed       = "Whether the workflow is listed: published at `listed_slug` for agents to call."
+	descWorkflowListedSlug     = "Slug a listed workflow is called by, such as `low-balance-alert`. It cannot " +
+		"change while the workflow is listed. KeeperHub never frees a slug once a workflow was listed " +
+		"under it, even after the workflow is deleted, so a listed workflow that is destroyed and " +
+		"created again needs a new slug."
+	descWorkflowPrice = "Price of one call to the listed workflow in USDC, as a decimal string such as " +
+		"`\"0.05\"`, or null. `\"0\"` is free."
+	descWorkflowInputSchema = "JSON schema object of the input a call to the listed workflow takes, or null."
 )
 
 // workflowModel holds the attributes the workflow resource and data source share.
@@ -49,6 +58,11 @@ type workflowModel struct {
 	CreatedAt      types.String    `tfsdk:"created_at"`
 	UpdatedAt      types.String    `tfsdk:"updated_at"`
 	DisabledReason types.String    `tfsdk:"disabled_reason"`
+
+	IsListed         types.Bool           `tfsdk:"is_listed"`
+	ListedSlug       types.String         `tfsdk:"listed_slug"`
+	PriceUSDCPerCall decimalValue         `tfsdk:"price_usdc_per_call"`
+	InputSchema      jsontypes.Normalized `tfsdk:"input_schema"`
 }
 
 // setFromServer copies every attribute from a workflow the server returned.
@@ -72,6 +86,10 @@ func (m *workflowModel) setFromServer(w *keeperhub.Workflow, diags *diag.Diagnos
 	m.CreatedAt = types.StringValue(w.Meta.CreatedAt)
 	m.UpdatedAt = types.StringValue(w.Meta.UpdatedAt)
 	m.DisabledReason = types.StringPointerValue(w.Meta.DisabledReason)
+	m.IsListed = types.BoolValue(w.IsListed)
+	m.ListedSlug = types.StringPointerValue(w.ListedSlug)
+	m.PriceUSDCPerCall = newDecimalPointerValue(w.PriceUSDCPerCall)
+	m.InputSchema = jsonValue(w.InputSchema)
 }
 
 // unsetEmptyDescription reads the server's "" description as unset when prior, the value
@@ -102,6 +120,11 @@ func (m *workflowModel) input() (keeperhub.WorkflowInput, error) {
 
 // sameDesiredState reports whether m and other ask the server for the same workflow.
 func (m *workflowModel) sameDesiredState(other *workflowModel) bool {
+	return m.samePutState(other) && m.sameListing(other)
+}
+
+// samePutState reports whether m and other agree on everything a PUT by key sends, and the key.
+func (m *workflowModel) samePutState(other *workflowModel) bool {
 	return m.Key.Equal(other.Key) &&
 		m.Name.Equal(other.Name) &&
 		m.Description.Equal(other.Description) &&

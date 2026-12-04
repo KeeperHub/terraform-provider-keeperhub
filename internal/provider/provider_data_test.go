@@ -8,6 +8,10 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/keeperhub/keeperhub-go"
 )
 
@@ -105,6 +109,76 @@ func TestAddAPIError(t *testing.T) {
 				if !strings.Contains(detail, want) {
 					t.Errorf("detail = %q, want it to contain %q", detail, want)
 				}
+			}
+		})
+	}
+}
+
+func TestReadWarnsWhenObjectDeleted(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		resource func() fwresource.Resource
+		idAttr   string
+		id       string
+		// summary and detail are empty when the object still exists.
+		summary, detail string
+	}{
+		"project deleted": {NewProjectResource, "id", "proj_gone",
+			"KeeperHub project no longer exists",
+			"The project proj_gone no longer exists, so it was removed from state."},
+		"tag deleted": {NewTagResource, "id", "tag_gone",
+			"KeeperHub tag no longer exists",
+			"The tag tag_gone no longer exists, so it was removed from state."},
+		"workflow deleted": {NewWorkflowFailureAlertResource, "workflow_id", "wf_gone",
+			"KeeperHub workflow no longer exists",
+			"The workflow wf_gone no longer exists, so its failure alert settings were removed from state."},
+		"workflow exists": {resource: NewWorkflowFailureAlertResource, idAttr: "workflow_id", id: "wf_scheduled"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			srv := newFakeServer(t)
+			client, err := keeperhub.NewClient(keeperhub.ClientOptions{Host: srv.URL, Token: "kh_test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			r := tc.resource()
+			withConfigure, ok := r.(fwresource.ResourceWithConfigure)
+			if !ok {
+				t.Fatalf("%T does not take provider data", r)
+			}
+			var configured fwresource.ConfigureResponse
+			withConfigure.Configure(ctx, fwresource.ConfigureRequest{
+				ProviderData: &providerData{Client: client, ReadTimeout: defaultReadTimeout},
+			}, &configured)
+			var schema fwresource.SchemaResponse
+			r.Schema(ctx, fwresource.SchemaRequest{}, &schema)
+
+			state := tfsdk.State{Schema: schema.Schema, Raw: tftypes.NewValue(schema.Schema.Type().TerraformType(ctx), nil)}
+			if diags := state.SetAttribute(ctx, path.Root(tc.idAttr), tc.id); diags.HasError() {
+				t.Fatalf("building state: %v", diags)
+			}
+			resp := fwresource.ReadResponse{State: state}
+			r.Read(ctx, fwresource.ReadRequest{State: state}, &resp)
+
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("read failed: %v", resp.Diagnostics)
+			}
+			warnings := resp.Diagnostics.Warnings()
+			if tc.summary == "" {
+				if len(warnings) != 0 || resp.State.Raw.IsNull() {
+					t.Fatalf("warnings = %v, state removed = %v; want no warning and the state kept",
+						warnings, resp.State.Raw.IsNull())
+				}
+				return
+			}
+			if !resp.State.Raw.IsNull() {
+				t.Fatal("the deleted object is still in state")
+			}
+			if len(warnings) != 1 || warnings[0].Summary() != tc.summary || warnings[0].Detail() != tc.detail {
+				t.Fatalf("warnings = %v, want one warning %q: %q", warnings, tc.summary, tc.detail)
 			}
 		})
 	}

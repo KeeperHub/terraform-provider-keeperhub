@@ -102,6 +102,12 @@ export KEEPERHUB_CF_ACCESS_CLIENT_SECRET=...
 make testacc
 ```
 
+Projects and tags the acceptance tests create are named with a `tfacc-` prefix and destroyed at the
+end. The failure alert test needs an existing workflow on that server, named by
+`KEEPERHUB_ACC_WORKFLOW_ID`, and an API key with owner or admin rights; it changes that
+workflow's failure alert settings and resets them to follow the organization when it finishes.
+Without the variable it is skipped.
+
 To run them with OpenTofu, set `TF_ACC_TERRAFORM_PATH` to the `tofu` binary and
 `TF_ACC_PROVIDER_HOST=registry.opentofu.org`.
 

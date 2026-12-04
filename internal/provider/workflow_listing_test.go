@@ -66,13 +66,6 @@ func liveListing(srv *fakeServer, listed bool, slug, price string) tfresource.Te
 	}
 }
 
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
 // listedAtTestSlug lists the workflow at testSlug with testInputSchema and price.
 func listedAtTestSlug(price string) func(*fakeWorkflow) {
 	return func(wf *fakeWorkflow) {

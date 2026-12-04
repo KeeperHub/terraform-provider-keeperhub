@@ -10,7 +10,8 @@ Resources:
 
 - `keeperhub_workflow`: a workflow, identified by its key.
 - `keeperhub_project` and `keeperhub_tag`: the projects and tags that group workflows.
-- `keeperhub_workflow_failure_alert`: a workflow's failure alert settings.
+- `keeperhub_workflow_failure_alert` and `keeperhub_org_failure_alert`: the failure alert settings
+  of a workflow and of the organization.
 - `keeperhub_integration`: a connection to an external service, with its credentials as
   write-only arguments that never reach the state (Terraform 1.11 or later).
 
@@ -108,7 +109,9 @@ Projects, tags and integrations the acceptance tests create are named with a `tf
 end. The failure alert test needs an existing workflow on that server, named by
 `KEEPERHUB_ACC_WORKFLOW_ID`, and an API key with owner or admin rights; it changes that
 workflow's failure alert settings and resets them to follow the organization when it finishes.
-Without the variable it is skipped.
+Without the variable it is skipped. The organization failure alert test overwrites the
+organization's settings and resets them to KeeperHub's defaults, so it runs only with
+`KEEPERHUB_ACC_ORG_FAILURE_ALERT=1` and an owner or admin key.
 
 To run them with OpenTofu, set `TF_ACC_TERRAFORM_PATH` to the `tofu` binary and
 `TF_ACC_PROVIDER_HOST=registry.opentofu.org`.

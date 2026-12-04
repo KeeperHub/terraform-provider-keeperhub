@@ -20,8 +20,19 @@ type fakeAPI struct {
 	projects map[string]*keeperhub.ProjectDetail
 	tags     map[string]*keeperhub.TagDetail
 	// alerts holds one entry per existing workflow.
-	alerts       map[string]*fakeAlerts
-	members      map[string]string
+	alerts map[string]*fakeAlerts
+	// orgAlerts are the failure alert settings of org_1, the API key's organization.
+	orgAlerts fakeOrgAlerts
+	// orgAlertsHidden answers the organization's settings with a 404, as when failure alerts
+	// are not available to it.
+	orgAlertsHidden bool
+	// orgPuts records every organization failure alert save, in order.
+	orgPuts []keeperhub.OrgFailureAlertsInput
+	// userOrganizationID, when set, is the organizationId GET /api/user reports for the API key.
+	userOrganizationID *string
+	members            map[string]string
+	// unreachable holds the members who cannot receive email.
+	unreachable  map[string]bool
 	integrations []keeperhub.Integration
 	// integrationConfigs holds each integration's stored config, secrets included.
 	integrationConfigs map[string]map[string]any
@@ -54,6 +65,24 @@ type fakeAlerts struct {
 	disableWorkflow   bool
 }
 
+// fakeOrgAlerts is the organization's stored failure alert settings.
+type fakeOrgAlerts struct {
+	version          int
+	threshold        int
+	timeLimitMinutes *int
+	remindDaily      bool
+	notifyRecovery   bool
+	// recipientUserIDs is nil while the owners are emailed.
+	recipientUserIDs []string
+	channels         []keeperhub.FailureAlertChannel
+}
+
+// fakeOrgAlertDefaults are the settings of an organization that never saved any.
+func fakeOrgAlertDefaults() fakeOrgAlerts {
+	six := 360
+	return fakeOrgAlerts{threshold: 3, timeLimitMinutes: &six, remindDaily: true, notifyRecovery: true}
+}
+
 var fakePalette = []string{"#4A90D9", "#7B61FF", "#E06C75"}
 
 func newFakeAPI() fakeAPI {
@@ -67,6 +96,7 @@ func newFakeAPI() fakeAPI {
 		},
 		members:            map[string]string{"user_owner": "owner", "user_admin": "admin", "user_member": "member"},
 		integrationConfigs: map[string]map[string]any{},
+		orgAlerts:          fakeOrgAlertDefaults(),
 		integrations: []keeperhub.Integration{
 			{ID: "int_slack", Name: "Team Slack", Type: "slack", IsManaged: true, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-02T00:00:00Z"},
 			{ID: "int_discord", Name: "Alerts", Type: "discord", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"},
@@ -120,6 +150,14 @@ func (f *fakeServer) serveAPI(w http.ResponseWriter, r *http.Request) bool {
 		a.serveProjects(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/projects"), "/"))
 	case p == "/api/tags" || strings.HasPrefix(p, "/api/tags/"):
 		a.serveTags(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/tags"), "/"))
+	case p == "/api/user" && r.Method == http.MethodGet:
+		user := map[string]any{"id": "user_owner", "name": "Ada", "isAnonymous": false}
+		if a.userOrganizationID != nil {
+			user["organizationId"] = *a.userOrganizationID
+		}
+		writeJSON(w, http.StatusOK, user)
+	case strings.HasPrefix(p, "/api/organizations/") && strings.HasSuffix(p, "/failure-alerts"):
+		a.serveOrgAlerts(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/api/organizations/"), "/failure-alerts"))
 	case strings.HasPrefix(p, "/api/workflows/") && strings.HasSuffix(p, "/failure-alerts"):
 		a.serveAlerts(w, r, strings.TrimSuffix(strings.TrimPrefix(p, "/api/workflows/"), "/failure-alerts"))
 	case strings.HasPrefix(p, "/api/action-schemas/"):
@@ -349,39 +387,10 @@ func (a *fakeAPI) saveAlerts(s *fakeAlerts, in keeperhub.FailureAlertsInput) (in
 	if !in.CustomChannels {
 		channels = nil
 	} else if in.Channels != nil {
-		channels = []keeperhub.FailureAlertChannel{}
-		for _, c := range in.Channels {
-			kind, name := a.integration(c.IntegrationID)
-			if !slices.Contains([]string{"slack", "discord", "telegram", "pagerduty"}, kind) {
-				return http.StatusBadRequest, "Pick a connection that is shared with the whole organization."
-			}
-			dest := strings.TrimSpace(c.Destination)
-			if kind == "discord" {
-				dest = ""
-			}
-			if slices.ContainsFunc(channels, func(x keeperhub.FailureAlertChannel) bool {
-				return x.IntegrationID == c.IntegrationID && x.Destination == dest
-			}) {
-				if dest == "" {
-					return http.StatusBadRequest, name + " is already in the list."
-				}
-				return http.StatusBadRequest, name + " is already in the list for " + dest + "."
-			}
-			id := c.ID
-			unchanged := slices.ContainsFunc(s.channels, func(x keeperhub.FailureAlertChannel) bool {
-				return x.ID == id && x.IntegrationID == c.IntegrationID && x.Destination == dest
-			})
-			if !unchanged {
-				a.channelChecks++
-				id = a.newID("ch")
-			}
-			role := "always"
-			if c.Role == "backup" {
-				role = "backup"
-			}
-			channels = append(channels, keeperhub.FailureAlertChannel{
-				ID: id, Kind: kind, IntegrationID: c.IntegrationID, Destination: dest, Role: role,
-			})
+		var status int
+		var msg string
+		if channels, status, msg = a.saveChannels(s.channels, in.Channels); status != 0 {
+			return status, msg
 		}
 	}
 
@@ -524,6 +533,187 @@ func (a *fakeAPI) integrationDetail(i keeperhub.Integration) keeperhub.Integrati
 		}
 	}
 	return detail
+}
+
+// saveChannels checks the channels sent against the saved ones as the API does, returning a status
+// and message when it refuses them.
+func (a *fakeAPI) saveChannels(saved, sent []keeperhub.FailureAlertChannel) ([]keeperhub.FailureAlertChannel, int, string) {
+	channels := []keeperhub.FailureAlertChannel{}
+	for _, c := range sent {
+		kind, name := a.integration(c.IntegrationID)
+		if !slices.Contains([]string{"slack", "discord", "telegram", "pagerduty"}, kind) {
+			return nil, http.StatusBadRequest, "Pick a connection that is shared with the whole organization."
+		}
+		dest := strings.TrimSpace(c.Destination)
+		if kind == "discord" {
+			dest = ""
+		}
+		if slices.ContainsFunc(channels, func(x keeperhub.FailureAlertChannel) bool {
+			return x.IntegrationID == c.IntegrationID && x.Destination == dest
+		}) {
+			if dest == "" {
+				return nil, http.StatusBadRequest, name + " is already in the list."
+			}
+			return nil, http.StatusBadRequest, name + " is already in the list for " + dest + "."
+		}
+		id := c.ID
+		unchanged := slices.ContainsFunc(saved, func(x keeperhub.FailureAlertChannel) bool {
+			return x.ID == id && x.IntegrationID == c.IntegrationID && x.Destination == dest
+		})
+		if !unchanged {
+			a.channelChecks++
+			id = a.newID("ch")
+		}
+		role := "always"
+		if c.Role == "backup" {
+			role = "backup"
+		}
+		channels = append(channels, keeperhub.FailureAlertChannel{
+			ID: id, Kind: kind, IntegrationID: c.IntegrationID, Destination: dest, Role: role,
+		})
+	}
+	return channels, 0, ""
+}
+
+// owners returns the ids of the organization's owners, sorted.
+func (a *fakeAPI) owners() []string {
+	var ids []string
+	for id, role := range a.members {
+		if role == "owner" {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// fallbackManagers returns whom KeeperHub emails by default, sorted: the owners who can receive
+// email, else the admins who can, else the owners.
+func (a *fakeAPI) fallbackManagers() []string {
+	for _, role := range []string{"owner", "admin"} {
+		var ids []string
+		for id, r := range a.members {
+			if r == role && !a.unreachable[id] {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			return ids
+		}
+	}
+	return a.owners()
+}
+
+func (a *fakeAPI) serveOrgAlerts(w http.ResponseWriter, r *http.Request, orgID string) {
+	switch {
+	case orgID != "org_1":
+		apiErrorReply(w, http.StatusForbidden, "Forbidden")
+		return
+	case a.orgAlertsHidden:
+		apiErrorReply(w, http.StatusNotFound, "Not found")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, a.orgAlertsView())
+	case http.MethodPut:
+		var in keeperhub.OrgFailureAlertsInput
+		if !decodeBody(w, r, &in) {
+			return
+		}
+		if status, msg := a.saveOrgAlerts(in); status != 0 {
+			apiErrorReply(w, status, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, a.orgAlertsView())
+	default:
+		apiErrorReply(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+// saveOrgAlerts applies in as the API does, returning a status and message when it refuses.
+func (a *fakeAPI) saveOrgAlerts(in keeperhub.OrgFailureAlertsInput) (int, string) {
+	a.orgPuts = append(a.orgPuts, in)
+	s := &a.orgAlerts
+	if in.Version != s.version {
+		return http.StatusConflict, "These settings were changed by someone else. Reload to see the latest, then save again."
+	}
+	if in.Threshold < 1 || in.Threshold > 20 {
+		return http.StatusBadRequest, "Failed runs in a row must be a whole number from 1 to 20."
+	}
+	timeLimit := in.TimeLimitMinutes
+	if timeLimit != nil && *timeLimit == 0 {
+		timeLimit = nil
+	}
+	if timeLimit != nil && !slices.Contains([]int{60, 360, 1440}, *timeLimit) {
+		return http.StatusBadRequest, "Pick a time limit of 1, 6 or 24 hours, or off."
+	}
+	recipients := []string{}
+	manager := false
+	for _, id := range in.RecipientUserIDs {
+		if role, member := a.members[id]; member && !slices.Contains(recipients, id) {
+			recipients = append(recipients, id)
+			manager = manager || ((role == "owner" || role == "admin") && !a.unreachable[id])
+		}
+	}
+	if len(recipients) == 0 {
+		return http.StatusBadRequest, "Choose at least one person to email."
+	}
+	if !manager {
+		return http.StatusBadRequest, "Keep at least one owner or admin who can receive email on the list."
+	}
+	channels := s.channels
+	if in.Channels != nil {
+		var status int
+		var msg string
+		if channels, status, msg = a.saveChannels(s.channels, in.Channels); status != 0 {
+			return status, msg
+		}
+	}
+
+	sorted := slices.Sorted(slices.Values(recipients))
+	if slices.Equal(sorted, a.owners()) {
+		recipients = nil
+	}
+	s.threshold, s.timeLimitMinutes, s.recipientUserIDs, s.channels = in.Threshold, timeLimit, recipients, channels
+	if in.RemindDaily != nil {
+		s.remindDaily = *in.RemindDaily
+	}
+	if in.NotifyRecovery != nil {
+		s.notifyRecovery = *in.NotifyRecovery
+	}
+	s.version++
+	return 0, ""
+}
+
+func (a *fakeAPI) orgAlertsView() keeperhub.OrgFailureAlerts {
+	s := a.orgAlerts
+	recipients := s.recipientUserIDs
+	if recipients == nil {
+		recipients = a.fallbackManagers()
+	}
+	members := []keeperhub.FailureAlertMember{}
+	for _, id := range slices.Sorted(maps.Keys(a.members)) {
+		members = append(members, keeperhub.FailureAlertMember{UserID: id, Role: a.members[id], Reachable: !a.unreachable[id]})
+	}
+	channels := s.channels
+	if channels == nil {
+		channels = []keeperhub.FailureAlertChannel{}
+	}
+	return keeperhub.OrgFailureAlerts{
+		IsDefault:            s.version == 0,
+		Threshold:            s.threshold,
+		TimeLimitMinutes:     s.timeLimitMinutes,
+		RemindDaily:          s.remindDaily,
+		NotifyRecovery:       s.notifyRecovery,
+		RecipientUserIDs:     recipients,
+		RecipientsAreDefault: slices.Equal(slices.Sorted(slices.Values(recipients)), a.fallbackManagers()),
+		Channels:             channels,
+		Members:              members,
+		CanManage:            true,
+		Version:              s.version,
+	}
 }
 
 // integration returns the type and name of the integration with the given id.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
@@ -34,6 +35,9 @@ const (
 
 	// recipientsDefaultKey is the private state key that records whether KeeperHub emails the owners.
 	recipientsDefaultKey = "recipients_default"
+	// recipientsNamedKey is the private state key that records whether the last apply named the
+	// recipients, which KeeperHub may keep as a chosen list even when it reports them as the default.
+	recipientsNamedKey = "recipients_named"
 
 	// KeeperHub's defaults, which leaving a setting out and destroying the resource restore.
 	orgAlertDefaultThreshold = 3
@@ -83,7 +87,9 @@ func (r *orgFailureAlertResource) Schema(_ context.Context, _ resource.SchemaReq
 			"left out takes KeeperHub's default, and creating the resource replaces whatever settings " +
 			"the organization already has. Destroying it restores the defaults: 3 failed runs in a " +
 			"row, a 6 hour time limit, a daily reminder, a notice on recovery, email to the owners " +
-			"and no chat or PagerDuty channels. Failure alerts cannot be turned off.\n\n" +
+			"and no chat or PagerDuty channels. While no owner can receive email, KeeperHub refuses to " +
+			"email only the owners, so destroying keeps the current recipients. Failure alerts cannot be " +
+			"turned off.\n\n" +
 			"The provider asks KeeperHub which organization the API key acts in, which needs a " +
 			"KeeperHub version that reports it.\n\n" +
 			"Every change sends the version Terraform last read, so a change made in the app after that " +
@@ -163,7 +169,8 @@ func (r *orgFailureAlertResource) ValidateConfig(ctx context.Context, req resour
 }
 
 // ModifyPlan plans recipient_user_ids when the configuration leaves it out: the owners in state
-// while KeeperHub emails them, and otherwise a return to the owners.
+// while KeeperHub emails them by default, and otherwise, or after an apply that named recipients,
+// a return to the owners.
 func (r *orgFailureAlertResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
 		return
@@ -174,10 +181,12 @@ func (r *orgFailureAlertResource) ModifyPlan(ctx context.Context, req resource.M
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, recipients, &prior)...)
 	isDefault, diags := req.Private.GetKey(ctx, recipientsDefaultKey)
 	resp.Diagnostics.Append(diags...)
+	named, diags := req.Private.GetKey(ctx, recipientsNamedKey)
+	resp.Diagnostics.Append(diags...)
 	switch {
 	case resp.Diagnostics.HasError() || !configured.IsNull() || prior.IsNull():
 		return
-	case string(isDefault) == "true":
+	case string(isDefault) == "true" && string(named) != "true":
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, recipients, prior)...)
 	default:
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, recipients, types.SetUnknown(types.StringType))...)
@@ -319,9 +328,29 @@ func (r *orgFailureAlertResource) Delete(ctx context.Context, req resource.Delet
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if _, err := r.data.Client.UpdateOrgFailureAlerts(ctx, orgID, in); err != nil && !keeperhub.IsNotFound(err) {
+	_, err = r.data.Client.UpdateOrgFailureAlerts(ctx, orgID, in)
+	if refusesOwners(err) {
+		// No owner can receive email, so KeeperHub refuses its own default; keep who is emailed now.
+		in.RecipientUserIDs = current.RecipientUserIDs
+		_, err = r.data.Client.UpdateOrgFailureAlerts(ctx, orgID, in)
+		if err == nil {
+			resp.Diagnostics.AddWarning("Recipients kept",
+				"KeeperHub refuses to email only the owners while none of them can receive email, so the "+
+					"organization failure alert settings were reset except for recipient_user_ids, which keeps "+
+					"the people emailed now.")
+		}
+	}
+	if err != nil && !keeperhub.IsNotFound(err) {
 		addAPIError(&resp.Diagnostics, "Unable to reset KeeperHub organization failure alert settings", err, "")
 	}
+}
+
+// refusesOwners reports whether KeeperHub refused a recipient list because nobody on it who can
+// fix alerts can receive email.
+func refusesOwners(err error) bool {
+	var apiErr *keeperhub.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
+		strings.Contains(apiErr.Message, "can receive email")
 }
 
 func (r *orgFailureAlertResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -378,6 +407,14 @@ func (r *orgFailureAlertResource) save(ctx context.Context, orgID string, plan o
 	}
 
 	saved, err := r.data.Client.UpdateOrgFailureAlerts(ctx, orgID, in)
+	var apiErr *keeperhub.APIError
+	if ownersByDefault && refusesOwners(err) && errors.As(err, &apiErr) {
+		diags.AddAttributeError(path.Root("recipient_user_ids"), "Unable to save KeeperHub organization failure alert settings",
+			"With recipient_user_ids left out, the provider sends all the owners, which KeeperHub stores as its "+
+				"default, and KeeperHub refuses that list while no owner can receive email. Name the "+
+				"recipients instead.\n\n"+describeAPIError(apiErr, ""))
+		return
+	}
 	if err != nil {
 		addAPIError(diags, "Unable to save KeeperHub organization failure alert settings", err, orgFailureAlertNotFound)
 		return
@@ -393,6 +430,9 @@ func (r *orgFailureAlertResource) save(ctx context.Context, orgID string, plan o
 		got.RecipientUserIDs = plan.RecipientUserIDs
 	}
 	diags.Append(setRecipientsDefault(ctx, private, saved)...)
+	// A named list other than all the owners is kept as chosen even when KeeperHub reports it as the default.
+	named := !ownersByDefault && !slices.Equal(slices.Sorted(slices.Values(in.RecipientUserIDs)), owners(saved))
+	diags.Append(private.SetKey(ctx, recipientsNamedKey, []byte(strconv.FormatBool(named)))...)
 	if diags.HasError() {
 		return
 	}

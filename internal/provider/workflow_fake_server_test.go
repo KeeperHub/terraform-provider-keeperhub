@@ -612,12 +612,6 @@ func writeEnvelope(w http.ResponseWriter, status int, code, detail string) {
 	writeJSON(w, status, map[string]any{"error": code, "detail": detail, "request_id": fmt.Sprintf("req_%d", status)})
 }
 
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
-}
-
 // seed stores a live workflow the way the editor creates one, with an empty description,
 // and returns its id.
 func (s *fakeWorkflows) seed(t *testing.T, key, name, definition string) string {

@@ -48,7 +48,7 @@ type recordedRequest struct {
 	Header http.Header
 }
 
-// fakeServer is a minimal KeeperHub API serving /api/chains.
+// fakeServer is a minimal KeeperHub API serving /api/chains and the routes of fakeAPI.
 type fakeServer struct {
 	*httptest.Server
 
@@ -61,6 +61,8 @@ type fakeServer struct {
 
 	// chainsHandler, when set, replaces the default /api/chains handler.
 	chainsHandler http.HandlerFunc
+
+	api fakeAPI
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
@@ -70,6 +72,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 			{ID: "chain_eth", ChainID: 1, Name: "Ethereum", Symbol: "ETH", ChainType: "evm", IsEnabled: true},
 			{ID: "chain_sep", ChainID: 11155111, Name: "Sepolia", Symbol: "ETH", ChainType: "evm", IsTestnet: true, IsEnabled: true},
 		},
+		api: newFakeAPI(),
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.Close)
@@ -91,7 +94,7 @@ func (f *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(chains)
 	default:
-		if f.workflows.serve(w, r) {
+		if f.serveAPI(w, r) || f.workflows.serve(w, r) {
 			return
 		}
 		respond(http.StatusNotFound, `{"error":"not_found"}`)(w, r)

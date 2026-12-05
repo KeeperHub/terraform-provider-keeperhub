@@ -4,6 +4,7 @@ updates:
     directories:
       - "/"
       - "/tools"
+    target-branch: staging
     schedule:
       interval: weekly
     groups:
@@ -12,5 +13,6 @@ updates:
           - "github.com/hashicorp/terraform-plugin-*"
   - package-ecosystem: github-actions
     directory: "/"
+    target-branch: staging
     schedule:
       interval: weekly
